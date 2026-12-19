@@ -8,6 +8,7 @@
  * terminal that sink writes a private descriptor of it, and fds 1 and 2 go to
  * the log while the driver runs (see `terminal-output-guard`).
  */
+import { receiveBound } from "./ownership";
 import * as tty from "node:tty";
 import { isolateThreadStartsFromConsole } from "@oh-my-pi/pi-natives";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -176,7 +177,8 @@ export function createTerminalDriver(
 	const deliver = (event: InputEvent): void => {
 		for (const listener of Array.from(inputListeners)) if (inputListeners.has(listener)) listener(event);
 	};
-	terminal.onInput(deliver);
+	// 仅桌面进程接收带身份的输入包，保留原版终端的按键和粘贴路径。
+	terminal.onInput(process.env.M0_RPC_FD ? event => receiveBound(event, deliver) : deliver);
 	const resizeListeners = new Set<(columns: number, rows: number) => void>();
 
 	let resizeScrollback =

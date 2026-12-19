@@ -29,6 +29,7 @@ import {
 	signal,
 	untrack,
 } from "@oh-my-pi/pi-tui";
+import { mountApproval } from "@oh-my-pi/pi-tui/driver/ownership";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { stripEscapes } from "@oh-my-pi/pi-tui/text/ansi";
 import { replaceTabs } from "@oh-my-pi/pi-tui/text/width";
@@ -271,9 +272,11 @@ export function ApprovalDialog(props: ApprovalDialogProps): JSXNode {
 		startCountdown();
 		onCleanup(() => clearTimeout(timer));
 	}
+	const mount = crypto.randomUUID();
+	onCleanup(mountApproval(mount));
 	return (
 		<col
-			key={crypto.randomUUID()} role="omp.approval"
+			key={mount} role="omp.approval"
 			gap="md"
 			term={() => ({
 				title: `${title}${options.timeout !== undefined ? ` (${Math.round(options.timeout / 1000)}s)` : ""}`,
