@@ -35,6 +35,7 @@ import {
 	type TranscriptScroll,
 } from "./term/backend";
 import type { Theme } from "./theme/contract";
+import { rowProjection } from "./term/projection";
 import { prepareHighlighting } from "./text/highlight";
 import type { FramePlan, InputEvent, TerminalDriver } from "./driver/contract";
 import type { MouseTracking } from "./driver/io";
@@ -105,7 +106,6 @@ export interface HostOptions extends Pick<
 	readonly beforeTerminalRenderer?: () => void;
 }
 
-/** A running surface. */
 /** A frame the terminal renderer showed, as a screen observer (recorder, live stream) needs it. */
 export interface PresentedFrame {
 	/** Rows this frame wrote to terminal history (each batch reported once). */
@@ -177,11 +177,8 @@ export interface Host {
 	 * redrawn whole.
 	 */
 	suspend<R>(run: () => Promise<R>): Promise<R>;
-	/**
-	 * Observe every frame the terminal renderer presents (never called natively: Tern draws the
-	 * surface itself). Returns the removal.
-	 */
-	onFrame(listener: (frame: PresentedFrame) => void): () => void;
+	/** 订阅终端呈现帧。原生模式仅显式订阅时提供只读行投影。 */
+	onFrame(listener: (frame: PresentedFrame) => void, projectRows?: boolean): () => void;
 	/**
 	 * Schedule a terminal frame even when nothing it shows changed, so {@link Host.onFrame}
 	 * listeners hear one (a no-op natively).
@@ -402,6 +399,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
 		throw markExpectedCleanupError(new Error("terminal stopped during startup"));
 	}
 
+	const projected = rowProjection(options, driver, tapFrames);
 	const frameListeners = new Set<(frame: PresentedFrame) => void>();
 	const changeListeners = new Set<() => void>();
 	/** Bumped when the renderer or what it reports (`hour12`) changes: makes `native`/`hour12` reactive. */
@@ -424,6 +422,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
 		debug?.start({ surface: options.surface, driver, native: true, theme: options.theme, stop: host.stop });
 		const halt = (): void => {
 			try {
+				projected.stop();
 				backend.stop(false);
 			} finally {
 				connection.close();
@@ -592,7 +591,8 @@ export async function startHost(options: HostOptions): Promise<Host> {
 		suspend: run => renderer.suspend(run),
 		requestFrame: () => renderer.requestFrame(),
 		presentNow: () => renderer.presentNow(),
-		onFrame(listener) {
+		onFrame(listener, projectRows) {
+			if (projectRows && renderer.native) return projected.subscribe(listener);
 			frameListeners.add(listener);
 			return () => frameListeners.delete(listener);
 		},

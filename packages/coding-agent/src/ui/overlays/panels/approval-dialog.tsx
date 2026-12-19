@@ -273,7 +273,7 @@ export function ApprovalDialog(props: ApprovalDialogProps): JSXNode {
 	}
 	return (
 		<col
-			role="omp.approval"
+			key={crypto.randomUUID()} role="omp.approval"
 			gap="md"
 			term={() => ({
 				title: `${title}${options.timeout !== undefined ? ` (${Math.round(options.timeout / 1000)}s)` : ""}`,
