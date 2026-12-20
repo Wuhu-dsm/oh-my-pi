@@ -1,7 +1,7 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, ImageContent, Message } from "@oh-my-pi/pi-ai";
 import { jsx, type KeyEvent, type PasteEvent, type Signal, signal, untrack } from "@oh-my-pi/pi-tui";
-import { extractFileMentions, generateFileMentionMessages } from "../../utils/file-mentions";
+import { extractFileMentions, readDesktopFiles } from "../../utils/file-mentions";
 import { replaceTabs } from "../../utils/text-width";
 import type { RichTextPart, TspMenuEntry } from "@oh-my-pi/pi-wire";
 import { logger, Snowflake, toError, withTimeout } from "@oh-my-pi/pi-utils";
@@ -1205,13 +1205,11 @@ export class BtwController {
 				if ("refs" in action && action.refs) {
 					// Only the bridge's held selections authorize reads, never @-text in the question.
 					const names = extractFileMentions(action.refs);
-					if (!names.length || names.some(name => /[\\/:]/.test(name) || name === "." || name === "..") ||
-						names.map(name => `@"${name}"`).join(" ") !== action.refs) return denied;
-					const [message] = await generateFileMentionMessages(names, this.#sessionManager.getCwd());
-					if (!current() || !message || message.files.length !== names.length ||
-						message.files.some((file, i) => file.path !== names[i] || file.skippedReason)) return denied;
-					images = message.files.flatMap(file => file.image ? [file.image] : []);
-					fileContext = message.files.map((file, index) => file.content ? `[${index + 1}]\n${file.content}` : "")
+					if (names.map(name => `@"${name}"`).join(" ") !== action.refs) return denied;
+					const files = await readDesktopFiles(names, this.#sessionManager.getCwd());
+					if (!current() || !files) return denied;
+					images = files.flatMap(file => file.image ? [file.image] : []);
+					fileContext = files.map((file, index) => file.content ? `[${index + 1}]\n${file.content}` : "")
 						.filter(Boolean).join("\n");
 					text = text ? `${text}\n${action.refs}` : action.refs;
 				}

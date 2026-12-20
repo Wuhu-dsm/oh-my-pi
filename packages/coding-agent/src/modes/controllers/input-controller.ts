@@ -10,6 +10,7 @@ import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { isEnoent, logger, postmortem, sanitizeText } from "@oh-my-pi/pi-utils";
 import { flattenRichText, type RichText, type RichTextAtom, type RichTextPart } from "@oh-my-pi/pi-wire";
 import { DesktopPaste } from "../../desktop-paste";
+import { readDesktopFiles } from "../../utils/file-mentions";
 import type { SecretPasteAnswer, SecretPasteQuestion } from "../../ui/overlays/panels/secret-paste-prompt";
 import {
 	compactAudioAtoms,
@@ -1581,6 +1582,44 @@ export class InputController {
 		this.#enhancedPaste?.enable();
 	}
 
+	// The mounted send precedes paste expansion. Only those literal selections grant a read.
+	async #attachDesktopFiles(
+		source: string,
+		parts: readonly RichTextPart[],
+		images: ImageContent[] | undefined,
+		current: () => boolean,
+	) {
+		const reference = /(?<!\S)@"([^"\r\n]+)"(?=\s|$)/gu;
+		const names = Array.from(source.matchAll(reference), match => match[1]!);
+		if (!names.length) return { richText: parts, images };
+		const files = await readDesktopFiles(names, this.ctx.sessionManager.getCwd());
+		if (!files || !current()) return;
+		const richText: RichTextPart[] = [];
+		let index = 0;
+		let capsule = 0;
+		for (const part of parts) {
+			if (typeof part !== "string") {
+				richText.push(part.type === "paste" ? { ...part, n: ++capsule } : part);
+				continue;
+			}
+			let cursor = 0;
+			for (const match of part.matchAll(reference)) {
+				const file = files[index++];
+				if (!file || file.path !== match[1]) return;
+				if (match.index > cursor) richText.push(part.slice(cursor, match.index));
+				if (file.image) {
+					images ??= [];
+					richText.push({ type: "image", n: images.push(file.image) });
+				} else {
+					richText.push({ type: "paste", n: ++capsule, wrapped: true, content: file.content });
+				}
+				cursor = match.index + match[0].length;
+			}
+			if (cursor < part.length) richText.push(part.slice(cursor));
+		}
+		if (index === files.length) return { richText, images };
+	}
+
 	/** Capture a draft and densely index only the images kept in its document. */
 	#captureDraft(text: string, richText?: readonly RichTextPart[]) {
 		const { pendingImages, pendingImageLinks, pendingAudios, pendingAudioLinks } = this.ctx.composer;
@@ -1661,7 +1700,8 @@ export class InputController {
 	}
 
 	setupEditorSubmitHandler(): void {
-		const submit = async (raw: string, document: readonly RichTextPart[], desktop: boolean) => {
+		const submit = async (raw: string, document: readonly RichTextPart[], desktopText?: string) => {
+			const desktop = desktopText !== undefined;
 			const session = this.ctx.session;
 			const root = session.sessionId;
 			const binding = desktop ? inspectInput().binding : undefined;
@@ -1684,6 +1724,18 @@ export class InputController {
 			let { text, richText, images: inputImages, imageLinks: inputImageLinks } = captured;
 			const inputAudios = captured.audios;
 			this.#dropSubmittedPending(submittedImages, submittedAudios);
+			if (current && desktopText?.includes('@"')) {
+				if (!current()) return;
+				const attached = await this.#attachDesktopFiles(desktopText, richText ?? [text], inputImages, current);
+				if (!current()) return;
+				if (!attached) {
+					this.ctx.showError("附件未通过核验，未发送");
+					return;
+				}
+				richText = attached.richText;
+				inputImages = attached.images;
+				text = richTextToLlmText(richText).trim();
+			}
 			// The composer resets its text before calling onSubmit, so this is normally empty;
 			// different editor text after an await below is a newer draft.
 			const draftText = this.ctx.composer.text();
@@ -1947,7 +1999,7 @@ export class InputController {
 				if (this.ctx.session.isCompacting) {
 					const images = inputImages && inputImages.length > 0 ? [...inputImages] : undefined;
 					if (current?.() === false) return;
-					this.ctx.queueCompactionMessage(text, desktop ? "followUp" : "steer", images, { richText, preserveDraft: desktop });
+					this.ctx.queueCompactionMessage(text, desktop ? "followUp" : "steer", images, desktop ? { richText, preserveDraft: true } : { richText });
 					admitted?.();
 					return;
 				}
@@ -2008,7 +2060,7 @@ export class InputController {
 			if (this.ctx.session.isCompacting) {
 				if (current?.() === false) return;
 				const images = inputImages && inputImages.length > 0 ? [...inputImages] : undefined;
-				this.ctx.queueCompactionMessage(text, desktop ? "followUp" : "steer", images, { richText, preserveDraft: desktop });
+				this.ctx.queueCompactionMessage(text, desktop ? "followUp" : "steer", images, desktop ? { richText, preserveDraft: true } : { richText });
 				admitted?.();
 				// An inline `/loop` body queued here arms the loop only when it is
 				// an actual model prompt. Skill/bash/python bodies never reach this
@@ -2148,8 +2200,8 @@ export class InputController {
 		// A queued `/compact` waits for Enter input taken before it to reach the session (skill
 		// expansion, `/queue`, mode commands), the same as for the follow-up key. The returned promise
 		// settles when this submission's dispatch ends.
-		this.ctx.composer.onSubmit = (text, richText, desktop = false) =>
-			this.#trackSubmission(text, richText, (raw, document) => submit(raw, document, desktop));
+		this.ctx.composer.onSubmit = (text, richText, desktopText) =>
+			this.#trackSubmission(text, richText, (raw, document) => submit(raw, document, desktopText));
 	}
 
 	/**

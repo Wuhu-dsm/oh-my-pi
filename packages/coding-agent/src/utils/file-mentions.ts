@@ -165,6 +165,15 @@ async function buildDirectoryListing(absolutePath: string): Promise<{ output: st
 	return { output, lineCount: output.split("\n").length };
 }
 
+/** Only references minted by the bridge while it holds the selected files open. */
+export async function readDesktopFiles(names: string[], cwd: string) {
+	if (!names.length || names.some(name => !/^[\p{L}\p{N}_-][\p{L}\p{N} ._-]*$/u.test(name))) return;
+	const [message] = await generateFileMentionMessages(names, cwd);
+	if (!message || message.files.length !== names.length ||
+		message.files.some((file, index) => file.path !== names[index] || file.skippedReason)) return;
+	return message.files;
+}
+
 /** Extract all @filepath mentions from text */
 export function extractFileMentions(text: string): string[] {
 	const mentions = new Set<string>();

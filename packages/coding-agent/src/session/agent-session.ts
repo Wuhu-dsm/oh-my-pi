@@ -12350,8 +12350,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 			this.#pendingNextTurnMessages = [];
 
-			// Auto-read @filepath mentions
-			const fileMentions = extractFileMentions(expandedText);
+			// The desktop already supplied verified atoms. Expanded clipboard and file text cannot authorize reads.
+			const fileMentions = process.env.TERM_PROGRAM === "omp-bot" ? [] : extractFileMentions(expandedText);
 			if (fileMentions.length > 0) {
 				const autoResizeImages = !cfgImagesNoAutoResize.get(this.settings);
 				const fileMentionMessages = await generateFileMentionMessages(fileMentions, this.sessionManager.getCwd(), {

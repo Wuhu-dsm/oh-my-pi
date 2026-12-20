@@ -60,11 +60,15 @@ export function beginBtwTurn(
 
 /** Patch the record's latest turn (the last follow-up, else the record itself). */
 export function patchLatestBtwTurn(record: BtwHistoryRecord, patch: Partial<BtwHistoryTurn>): BtwHistoryRecord {
+	const apply = <T extends BtwHistoryTurn>(turn: T) => {
+		const next = { ...turn, ...patch };
+		// The store accepts an absent error, not a present undefined after retry.
+		if (next.error === undefined) delete next.error;
+		return next;
+	};
 	const followUps = record.followUps;
-	if (followUps?.length) {
-		return { ...record, followUps: [...followUps.slice(0, -1), { ...followUps[followUps.length - 1]!, ...patch }] };
-	}
-	return { ...record, ...patch };
+	if (!followUps?.length) return apply(record);
+	return { ...record, followUps: [...followUps.slice(0, -1), apply(followUps[followUps.length - 1]!)] };
 }
 
 /** How a `/btw` turn's prompt flags render: the same for a question asked now and one replayed. */
