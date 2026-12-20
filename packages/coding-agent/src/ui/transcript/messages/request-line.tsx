@@ -350,18 +350,21 @@ export function RequestLine(props: {
 }
 
 /** The settled note's label; undefined for a request with nothing abnormal to remember. */
-export function requestNote(message: AssistantMessage): string | undefined {
+export function requestNote(message: AssistantMessage, desktop: boolean): string | undefined {
 	const parts: string[] = [];
 	const retries = message.providerRetries;
 	if (retries?.length) {
 		const last = retries.at(-1)!;
-		parts.push(`${retries.length} provider ${retries.length === 1 ? "retry" : "retries"} (${retryCause(last)})`);
+		const label = desktop
+			? `服务端重试 ${retries.length} 次`
+			: `${retries.length} provider ${retries.length === 1 ? "retry" : "retries"}`;
+		parts.push(`${label} (${retryCause(last)})`);
 	}
 	if (message.ttft !== undefined && message.ttft >= SLOW_FIRST_TOKEN_MS) {
-		parts.push(`first token after ${formatDuration(message.ttft)}`);
+		parts.push(`${desktop ? "首个 token 耗时" : "first token after"} ${formatDuration(message.ttft)}`);
 	}
 	if (message.longestSilenceMs !== undefined && message.longestSilenceMs >= SILENCE_RECORD_MS) {
-		parts.push(`stream silent ${formatDuration(message.longestSilenceMs)}`);
+		parts.push(`${desktop ? "最长无数据时长" : "stream silent"} ${formatDuration(message.longestSilenceMs)}`);
 	}
 	return parts.length > 0 ? parts.join(" · ") : undefined;
 }

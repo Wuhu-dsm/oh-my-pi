@@ -706,7 +706,7 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 	const note = computed(() => {
 		const message = reply()?.raw;
 		if (!message || !flag(model.finalized, false) || (model.contentOffset ?? 0) > 0) return undefined;
-		return requestNote(message);
+		return requestNote(message, desktopTranscript());
 	});
 	const rewound = (): boolean => flag(model.rewound, false);
 	const actions = (): boolean => flag(model.actions, false);
