@@ -363,6 +363,7 @@ import type { AgentDefinition } from "../task/types";
 import type { AgentOutputManager } from "../task/output-manager";
 import { spawnRootSessionId } from "../task/root-session";
 import type { ModelMention } from "./model-mention-syntax";
+import type { DesktopBtwBranch } from "./btw-turn";
 import { ModelMentionRegistry, type ResolvedModelMention, referencedModelAgents } from "./model-mentions";
 import { parseCommandArgs } from "../utils/command-args";
 import type { EditModeSetting } from "../edit/settings";
@@ -575,6 +576,7 @@ import {
 	isHiddenUserCompanion,
 	isUserAuthoredQueuedMessage,
 	isUserQueuedMessage,
+	editQueuedDocument,
 	queueChipRichText,
 	queueChipText,
 	queuedSubmissionQuery,
@@ -1379,6 +1381,19 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * command.
 	 */
 	readonly #queuedMessageRawText = new WeakMap<AgentMessage, string>();
+	readonly #desktopQueueIds = new WeakMap<AgentMessage, string>();
+	#desktopQueueSequence = 0;
+	#lastDesktopQueueIds: string[] = [];
+	#desktopQueueSubmitted = 0;
+	#desktopQueuePauseGeneration: number | undefined;
+	#desktopQueueUndo: {
+		generation: number;
+		id: string;
+		queue: "steering" | "followUp";
+		group: AgentMessage[];
+		before: WeakRef<AgentMessage>[];
+		after: WeakRef<AgentMessage>[];
+	} | undefined;
 
 	// Event subscription state
 	#unsubscribeAgent?: () => void;
@@ -8593,6 +8608,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	#notifySessionChangeCallbacks(): void {
+		if (this.#desktopQueueUndo?.generation !== this.#sessionGeneration) this.#desktopQueueUndo = undefined;
 		for (const callback of Array.from(this.#sessionChangeCallbacks)) {
 			try {
 				callback();
@@ -12845,14 +12861,16 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const submittedAt = Date.now();
 		if (!options?.synthetic) {
 			const expanded = this.#expandKeepingAtoms(text, text, options?.richText, expand);
-			await this.#queueUserMessage(expanded.text, images, "followUp", {
+			const queued = await this.#queueUserMessage(expanded.text, images, "followUp", {
 				timestamp: submittedAt,
 				attribution: options?.attribution,
 				richText: expanded.richText,
 				audios: options?.audios,
 				rawText: text,
 				onPromptQueued: options?.onPromptQueued,
+				current: options?.current,
 			});
+			if (!queued && options?.current) throw new PromptDroppedError();
 			return;
 		}
 		// Synthetic branch: agent-initiated hidden developer message. Bypass
@@ -13031,6 +13049,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			 * streams must not auto-continue as an autonomous turn.
 			 */
 			skipIdleDrain?: boolean;
+			/** Desktop input cannot cross a revoked root or surface during preparation. */
+			current?: () => boolean;
 			/**
 			 * `#promptGeneration` captured when prompt() took this submission. abort() (or a
 			 * history rewrite) bumps it; if that lands while images are being prepared, the
@@ -13040,6 +13060,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		},
 	): Promise<boolean> {
 		while (this.#projectMoveInput) await this.#projectMoveInput.promise;
+		if (options?.current?.() === false) return false;
 		using _writer = this.#independentMoveWriter.enter();
 		const attribution = options?.attribution ?? "user";
 		// A user's steer or follow-up is the feedback a refused plan waits for.
@@ -13093,6 +13114,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			content.push(...options.audios);
 		}
 		if (
+			options?.current?.() === false ||
 			(mode !== "aside" && this.#sessionGeneration !== sessionGeneration) ||
 			(options?.promptGeneration !== undefined && this.#promptGeneration !== options.promptGeneration)
 		) {
@@ -13374,6 +13396,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (
 			this.#queuedMessageDrainScheduled ||
 			this.#queueDrainPauseDepth > 0 ||
+			this.desktopQueuePaused ||
 			this.#queuedMessageDrainBlocked ||
 			!this.#canAutoContinueForFollowUp() ||
 			!this.agent.hasQueuedMessages()
@@ -13387,7 +13410,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			shouldContinue: () => {
 				this.#queuedMessageDrainScheduled = false;
 				return (
-					this.#queueDrainPauseDepth === 0 && this.#canAutoContinueForFollowUp() && this.agent.hasQueuedMessages()
+					this.#queueDrainPauseDepth === 0 &&
+					!this.desktopQueuePaused &&
+					this.#canAutoContinueForFollowUp() &&
+					this.agent.hasQueuedMessages()
 				);
 			},
 			onSkip: () => {
@@ -13774,6 +13800,20 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		},
 	): Promise<boolean> {
 		return this.#admitSubmission(() => this.#sendCustomMessage(message, options));
+	}
+
+	/** Add the confirmed note for the next main prompt, without starting a turn. */
+	async appendBtwTransfer(message: CustomMessage<{ btwTopic: string }>, current: () => boolean): Promise<boolean> {
+		if (this.isStreaming || this.isSessionTransitioning || !current()) return false;
+		if (this.sessionManager.getEntriesView().some(entry => {
+			if (entry.type !== "custom_message" || entry.customType !== message.customType) return false;
+			const details = entry.details;
+			return details && typeof details === "object" && "btwTopic" in details && details.btwTopic === message.details?.btwTopic;
+		})) return true;
+		this.#appendCustomMessage(message);
+		await this.#emitSessionEvent({ type: "message_start", message }, { detachExtensions: true });
+		await this.#emitSessionEvent({ type: "message_end", message }, { detachExtensions: true });
+		return true;
 	}
 
 	/** Append a custom message to the agent context and persist it as a session entry. */
@@ -14182,14 +14222,139 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#lastEmittedQueueSnapshot: QueueSnapshot | undefined;
 
 	#handleAgentQueueChange(): void {
+		for (const queue of [this.agent.peekSteeringQueue(), this.agent.peekFollowUpQueue()]) {
+			for (const message of queue) {
+				if (isUserAuthoredQueuedMessage(message) && !this.#desktopQueueIds.has(message)) {
+					this.#desktopQueueIds.set(message, `q-${this.sessionId}-${++this.#desktopQueueSequence}`);
+				}
+			}
+		}
 		this.#wakeQueueDrainWaiters();
 		this.#emitQueueUpdateIfChanged();
 	}
 
-	#emitQueueUpdateIfChanged(): void {
+	get desktopQueueSubmitted(): number {
+		return this.#desktopQueueSubmitted;
+	}
+
+	recordDesktopQueueSubmission(): void {
+		this.#desktopQueueSubmitted++;
+		this.setDesktopQueuePaused(false);
+		this.refreshDesktopQueueProjection();
+	}
+
+	/** An admission receipt, thumbnail, or retry lock changed without changing queue contents. */
+	refreshDesktopQueueProjection(): void {
+		this.#emitQueueUpdateIfChanged(true);
+	}
+
+	get desktopQueuePaused(): boolean {
+		return this.#desktopQueuePauseGeneration === this.#sessionGeneration;
+	}
+
+	setDesktopQueuePaused(paused: boolean): void {
+		this.#desktopQueuePauseGeneration = paused ? this.#sessionGeneration : undefined;
+	}
+
+	get desktopQueueUndoId(): string | undefined {
+		return this.#desktopQueueUndo?.generation === this.#sessionGeneration ? this.#desktopQueueUndo.id : undefined;
+	}
+
+	desktopQueueEntries() {
+		return (["steering", "followUp"] satisfies ("steering" | "followUp")[]).flatMap(queue =>
+			this.#desktopQueue(queue).flatMap(message => {
+				const id = this.#desktopQueueIds.get(message);
+				return id === undefined ? [] : [{ id, queue, message }];
+			}),
+		);
+	}
+
+	#desktopQueue(queue: "steering" | "followUp") {
+		return queue === "steering" ? this.agent.peekSteeringQueue() : this.agent.peekFollowUpQueue();
+	}
+
+	desktopQueueChange(
+		id: string,
+		change: { kind: "remove" | "toggle" } | { kind: "edit"; parts: readonly string[] },
+	): boolean {
+		const entry = this.desktopQueueEntries().find(item => item.id === id);
+		if (!entry) return false;
+		const { queue, message } = entry;
+		const pending = this.#desktopQueue(queue);
+		const index = pending.indexOf(message);
+		const start = this.#queuedUserGroupStart(pending, index);
+		if (change.kind === "edit") {
+			if (message.role !== "user") return false;
+			const document = editQueuedDocument(message.richText ?? [queueChipText(message)], change.parts);
+			const media = typeof message.content === "string" ? [] : message.content.filter(part => part.type !== "text");
+			if (!document || (!document.length && !media.length)) return false;
+			const richText = this.#obfuscator?.obfuscates() ? obfuscateRichText(document, this.#obfuscator) : document;
+			const display = richTextToPlainCopy(richText);
+			// Keep the original prepared payload, atom references, and companions. Editing text
+			// is not a second submit and must never reinvoke extension commands or bind media again.
+			message.richText = richText;
+			message.content = [{ type: "text", text: display }, ...media];
+			this.#queuedMessageRawText.set(message, display);
+			this.agent.replaceQueue(queue, pending);
+			return true;
+		}
+		const group = pending.slice(start, index + 1);
+		const remaining = this.#withoutQueuedUserMessage(pending, index);
+		if (change.kind === "remove") {
+			this.#desktopQueueUndo = {
+				generation: this.#sessionGeneration,
+				id, queue, group,
+				before: pending.slice(0, start).map(message => new WeakRef(message)),
+				after: pending.slice(index + 1).map(message => new WeakRef(message)),
+			};
+			this.agent.replaceQueue(queue, remaining);
+			this.#reconcileQueuedMessageDrain();
+			return true;
+		}
+		if (message.role === "user") message.steering = queue === "followUp";
+		if (queue === "followUp") {
+			this.agent.moveFollowUpsToSteering(remaining, group);
+			this.#fireSteeringArrival(group);
+		} else {
+			this.agent.replaceQueues(remaining, [...this.agent.peekFollowUpQueue(), ...group]);
+		}
+		this.#allowQueuedMessageDrainRetry();
+		this.#scheduleIdleQueueDrain();
+		return true;
+	}
+
+	desktopQueueRestore(id: string): boolean {
+		const item = this.#desktopQueueUndo;
+		if (!item || item.id !== id || item.generation !== this.#sessionGeneration) return false;
+		this.#desktopQueueUndo = undefined;
+		const pending = [...this.#desktopQueue(item.queue)];
+		const alive = new Set(pending);
+		const remains = (reference: WeakRef<AgentMessage>) => {
+			const message = reference.deref();
+			return message !== undefined && alive.has(message);
+		};
+		const after = item.after.find(remains)?.deref();
+		const before = item.before.findLast(remains)?.deref();
+		const index = after !== undefined ? pending.indexOf(after) : before !== undefined ? pending.indexOf(before) + 1 : 0;
+		pending.splice(index, 0, ...item.group);
+		this.agent.replaceQueue(item.queue, pending);
+		this.#allowQueuedMessageDrainRetry();
+		this.#scheduleIdleQueueDrain();
+		return true;
+	}
+
+	#emitQueueUpdateIfChanged(force = false): void {
 		this.#pruneSteeringArrivals();
 		const snapshot = this.getQueuedMessages();
 		const last = this.#lastEmittedQueueSnapshot;
+		let desktopChanged = false;
+		if (process.env.TERM_PROGRAM === "omp-bot") {
+			const ids = this.desktopQueueEntries().map(item => item.id);
+			desktopChanged =
+				ids.length !== this.#lastDesktopQueueIds.length ||
+				ids.some((id, i) => id !== this.#lastDesktopQueueIds[i]);
+			this.#lastDesktopQueueIds = ids;
+		}
 		const unchanged =
 			last !== undefined &&
 			last.steering.length === snapshot.steering.length &&
@@ -14198,7 +14363,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			last.steering.every((text, i) => text === snapshot.steering[i]) &&
 			last.followUp.every((text, i) => text === snapshot.followUp[i]) &&
 			Bun.deepEquals(last.richText, snapshot.richText);
-		if (unchanged) return;
+		if (unchanged && !desktopChanged && !force) return;
 		this.#lastEmittedQueueSnapshot = snapshot;
 		this.#emit({
 			type: "queue_update",
@@ -15169,6 +15334,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.agent.clearAllQueues();
 			this.#toolChoiceQueue.clear();
 		});
+	}
+
+	async desktopInterrupt(current: () => boolean, deliver: boolean): Promise<void> {
+		while (this.#projectMoveInput) await this.#projectMoveInput.promise;
+		if (!current()) return;
+		this.setDesktopQueuePaused(!deliver);
+		await this.abort({ reason: USER_INTERRUPT_LABEL, deliverQueuedMessages: deliver, detachTools: deliver });
 	}
 
 	/**
@@ -16823,7 +16995,16 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#retry();
 	}
 
-	async #retry(options?: { replayTools?: boolean }): Promise<boolean> {
+	get desktopRetryable(): boolean {
+		return !this.isStreaming && !this.isCompacting && !this.isRetrying &&
+			this.#recovery.canRetry(this.#prunedTerminalFailure);
+	}
+
+	desktopRetry(current: () => boolean): Promise<boolean> {
+		return this.#retry({ current });
+	}
+
+	async #retry(options?: { replayTools?: boolean; current?: () => boolean }): Promise<boolean> {
 		const didRetry = await this.#recovery.retry(this.#prunedTerminalFailure, options);
 		// A manual retry is the user resuming the run they interrupted, so it lifts the
 		// interrupt's auto-resume suppression the same way a typed prompt does.
@@ -18390,9 +18571,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		leafId: string,
 		sessionId: string,
 		images?: ImageContent[],
+		desktop?: DesktopBtwBranch,
 	): Promise<{ cancelled: boolean; sessionFile: string | undefined }> {
 		const queued = this.#enterSessionTransition(() =>
-			this.branchFromBtw(question, assistantMessage, leafId, sessionId, images),
+			this.branchFromBtw(question, assistantMessage, leafId, sessionId, images, desktop),
 		);
 		if (queued) return queued;
 		using _transition = this.#beginSessionTransition();
@@ -18401,9 +18583,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			throw new Error("Cannot branch /btw: session is not persisted");
 		}
 
-		if (!leafId || this.sessionManager.getSessionId() !== sessionId || this.sessionManager.getLeafId() !== leafId) {
-			throw new Error("Cannot branch /btw: session changed since /btw started");
-		}
+		const hasSource = () =>
+			this.sessionManager.getSessionId() === sessionId &&
+			(desktop ? Boolean(this.sessionManager.getEntry(leafId)) : this.sessionManager.getLeafId() === leafId);
+		if (!leafId || !hasSource()) throw new Error("Cannot branch /btw: session changed since /btw started");
 
 		this.#assertIdleForSnapshot("branch /btw");
 
@@ -18419,12 +18602,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 		}
 
-		if (this.sessionManager.getSessionId() !== sessionId || this.sessionManager.getLeafId() !== leafId) {
-			throw new Error("Cannot branch /btw: session changed since /btw started");
-		}
+		if (!hasSource()) throw new Error("Cannot branch /btw: session changed since /btw started");
 
-		// The promoted question gets a prompt's image handling.
+		const prior = [];
+		for (const turn of desktop?.turns ?? []) {
+			prior.push({ ...turn, images: await this.#normalizeImagesForModel(turn.images?.slice()) });
+		}
 		const promotedImages = await this.#normalizeImagesForModel(images);
+		if (desktop && !desktop.current()) return { cancelled: true, sessionFile: previousSessionFile };
 
 		await withTimeout(
 			this.#cancelPostPromptTasks(),
@@ -18454,9 +18639,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			advisorRecordersDetached = true;
 			await this.#advisors.drainAndDetachRecorders();
 			try {
-				if (this.sessionManager.getSessionId() !== sessionId || this.sessionManager.getLeafId() !== leafId) {
-					throw new Error("Cannot branch /btw: session changed since /btw started");
-				}
+				if (!hasSource()) throw new Error("Cannot branch /btw: session changed since /btw started");
+				if (desktop && !desktop.current()) return { cancelled: true, sessionFile: previousSessionFile };
 				// A prompt may have been admitted during the flush/drain awaits
 				// after the idle check. It still belongs to the pre-branch context.
 				this.#promptGeneration++;
@@ -18474,6 +18658,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#clearSessionScopedToolState();
 
 			this.#rehydrateCheckpointRewindState();
+			for (const turn of prior) {
+				this.sessionManager.appendMessage({
+					role: "user",
+					content: [{ type: "text", text: turn.question }, ...(turn.images ?? [])],
+					attribution: "user",
+					timestamp: turn.createdAt,
+				});
+				if (turn.answer) this.sessionManager.appendMessage(sanitizeAssistantForReparentedHistory(turn.answer));
+			}
 			this.sessionManager.appendMessage({
 				role: "user",
 				content: [{ type: "text", text: question }, ...(promotedImages ?? [])],

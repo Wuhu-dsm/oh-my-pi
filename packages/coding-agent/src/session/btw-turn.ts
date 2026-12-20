@@ -2,13 +2,13 @@
  * Headless `/btw` turn lifecycle shared by the TUI controller and RPC mode:
  * record bookkeeping for a new topic or follow-up, and the ephemeral model turn.
  */
-import type { ImageContent, Message } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, ImageContent, Message, Model } from "@oh-my-pi/pi-ai";
 import { prompt, Snowflake } from "@oh-my-pi/pi-utils";
 import btwUserPrompt from "../prompts/system/btw-user.md" with { type: "text" };
 import btwSteerPrompt from "../prompts/steering/btw-steer.md" with { type: "text" };
 import type { AgentSession } from "./agent-session";
 import type { EphemeralTurnResult } from "./agent-session-types";
-import { type BtwHistoryRecord, type BtwHistoryTurn, getBtwTurns } from "./btw-history";
+import { type BtwHistoryRecord, type BtwHistoryTurn, getBtwLatestTurn, getBtwTurns } from "./btw-history";
 
 export interface BtwTurnStart {
 	/** The record with the new turn appended, status `running`. */
@@ -34,6 +34,7 @@ export function beginBtwTurn(
 	previous?: BtwHistoryRecord,
 	images?: ImageContent[],
 	title?: string,
+	retry = false,
 ): BtwTurnStart {
 	const now = Date.now();
 	const turn: BtwHistoryTurn = {
@@ -45,13 +46,16 @@ export function beginBtwTurn(
 		updatedAt: now,
 	};
 	const record: BtwHistoryRecord = previous
-		? { ...previous, followUps: [...(previous.followUps ?? []), turn] }
+		? retry
+			? patchLatestBtwTurn(previous, { ...turn, createdAt: getBtwLatestTurn(previous).createdAt, error: undefined })
+			: { ...previous, followUps: [...(previous.followUps ?? []), turn] }
 		: { ...turn, id: Snowflake.next(), leafId, ...(title ? { title } : {}) };
-	const history = previous ? getBtwTurns(previous) : undefined;
+	const earlier = previous ? getBtwTurns(previous) : undefined;
+	const history = retry ? earlier?.slice(0, -1) : earlier;
 	// A cancelled/failed transport may still be unwinding. Start a fresh
 	// lineage after that boundary, while successful follow-ups share one.
 	const transportEpoch = (history?.findLastIndex(item => item.status !== "complete") ?? -1) + 1;
-	return { record, history, conversationKey: `btw:${record.id}:${transportEpoch}` };
+	return { record, history, conversationKey: `btw:${record.id}:${retry ? Snowflake.next() : transportEpoch}` };
 }
 
 /** Patch the record's latest turn (the last follow-up, else the record itself). */
@@ -95,6 +99,38 @@ export function btwPromptMessage(
 	};
 }
 
+export interface BtwBranchTurn {
+	question: string;
+	images?: readonly ImageContent[];
+	answer?: AssistantMessage;
+	createdAt: number;
+}
+
+export interface DesktopBtwBranch {
+	current: () => boolean;
+	turns: readonly BtwBranchTurn[];
+}
+
+export function btwHistoryAssistant(turn: BtwHistoryTurn, model: Model): AssistantMessage {
+	return {
+		role: "assistant",
+		content: [{ type: "text", text: turn.answer }],
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop",
+		timestamp: turn.updatedAt,
+	};
+}
+
 /**
  * Run one `/btw` question as an ephemeral turn; earlier turns of its topic are replayed as context.
  * Not `async`: returns the session's own promise so callers settle on the same tick as the turn.
@@ -125,23 +161,7 @@ export function runBtwTurn(
 			if (!turn.answer) continue;
 			// Saved BTW history contains visible text, not provider-native reasoning
 			// or replay signatures. These are context messages, not new billed turns.
-			history.push({
-				role: "assistant",
-				content: [{ type: "text", text: turn.answer }],
-				api: model.api,
-				provider: model.provider,
-				model: model.id,
-				usage: {
-					input: 0,
-					output: 0,
-					cacheRead: 0,
-					cacheWrite: 0,
-					totalTokens: 0,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				},
-				stopReason: "stop",
-				timestamp: turn.updatedAt,
-			});
+			history.push(btwHistoryAssistant(turn, model));
 		}
 	}
 	return session.runEphemeralTurn({

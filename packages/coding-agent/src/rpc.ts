@@ -1,14 +1,58 @@
 /** Windows 实验沿用 M0 的启动标识，值为父进程创建的本地管道名。 */
-import { accepts, connectRoot, inspectInput, invalidate, transfer } from "@oh-my-pi/pi-tui/driver/ownership";
+import { accepts, branchLease, connectRoot, inspectInput, invalidate, transfer } from "@oh-my-pi/pi-tui/driver/ownership";
+import { isRecord } from "@oh-my-pi/pi-utils";
 import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
+import { messagesPage } from "./desktop-messages";
+import { pasteAction } from "./desktop-paste";
+import { queueAction, queueSnapshot } from "./desktop-queue";
+import { sideAction, sideSnapshot } from "./desktop-side";
+import { statusSnapshot } from "./desktop-status";
 import { createAgentHubRuntime } from "./modes/agent-hub-runtime";
 import type { InteractiveMode } from "./modes/interactive-mode";
+
+async function desktop(mode: InteractiveMode, op: "messages" | "queue" | "side" | "paste", binding: unknown, action: unknown) {
+	const root = mode.sessionManager.getSessionId();
+	const sameRoot = () => !mode.collabGuest && !mode.approvalOwnsComposer && mode.sessionManager.getSessionId() === root;
+	const current = () => sameRoot() && accepts(binding);
+	if (!isRecord(binding) || binding.approval !== "" || binding.window !== "main" || !current()) return { accepted: false };
+	const lease = branchLease(binding);
+	let result: unknown;
+	switch (op) {
+		case "messages":
+			result = messagesPage(mode, action);
+			break;
+		case "paste":
+			result = await pasteAction(mode, action, current);
+			break;
+		case "queue":
+			result = await queueAction(mode, action, current);
+			break;
+		case "side":
+			result = await sideAction(mode, action, current, () => sameRoot() && lease());
+			if (isRecord(action) && action.kind === "branch" && isRecord(result) && result.ok === true) {
+				const next = inspectInput().binding;
+				if (!next || next.host !== binding.host || next.window !== binding.window || next.epoch === binding.epoch ||
+					next.approval || next.root === root || next.root !== result.root) return { accepted: false };
+				return { accepted: true, binding, result, next };
+			}
+			break;
+	}
+	return current() ? { accepted: true, binding, result } : { accepted: false };
+}
 
 /** 沿用 M0 代理查询和投递。真正调用前重新核验输入归属。 */
 async function request(mode: InteractiveMode, line: string) {
 	const msg = JSON.parse(line);
-	if (msg.op === "binding") return inspectInput();
+	if (msg.op === "binding") {
+		const input = inspectInput();
+		if (msg.desktop !== true || !input.binding || input.binding.window !== "main" || process.env.TERM_PROGRAM !== "omp-bot") return input;
+		return { ...input, queue: queueSnapshot(mode), side: sideSnapshot(mode), status: statusSnapshot(mode) };
+	}
+	if (process.env.TERM_PROGRAM === "omp-bot" &&
+		(msg.op === "messages" || msg.op === "queue" || msg.op === "side" || msg.op === "paste")) {
+		return desktop(mode, msg.op, msg.binding, msg.action).catch(() => ({ accepted: false }));
+	}
 	if (msg.op === "transfer") return transfer(msg.binding, msg.next);
 	if (msg.op !== "list" && msg.op !== "send") throw Error("不支持的操作");
 	const root = mode.sessionManager.getSessionId();
@@ -47,7 +91,7 @@ export function attach(mode: InteractiveMode): void {
 	const lines = createInterface({ input });
 	void (async () => {
 		for await (const line of lines) {
-			const result = await request(mode, line).catch(error => ({ error: String(error) }));
+			const result = await request(mode, line).catch(() => ({ error: "宿主拒绝了请求" }));
 			input.write(JSON.stringify(result) + "\n");
 		}
 	})().catch(error => {

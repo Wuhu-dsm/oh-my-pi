@@ -68,6 +68,13 @@ export function accepts(value: unknown): boolean {
 		"approval" in value && value.approval === now.approval;
 }
 
+/** 分支事务中 currentRoot 暂停签发授权。仅已进入事务的调用能继续核验原租约。 */
+export function branchLease(value: unknown): () => boolean {
+	const original = binding();
+	if (!original || original.approval || !accepts(value)) return () => false;
+	return () => original.epoch === epoch && original.window === owner && !approval;
+}
+
 /** 刷新与移交由 Rust 的受限通道发起，过期授权不得再次移交。 */
 export function transfer(previous: unknown, next: unknown) {
 	if (!accepts(previous) || typeof next !== "string" || !/^[a-z0-9-]+$/.test(next)) {

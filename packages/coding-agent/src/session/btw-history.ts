@@ -149,20 +149,19 @@ export class BtwHistoryStore {
 			if (isEnoent(error)) return store;
 			throw error;
 		}
-		// Only titled topics have a sidecar; skip the lookup for the rest.
-		const titleNames = new Set(names.filter(name => name.endsWith(".title")));
+		// Older hosts ignore sidecars and still read the topic body.
+		const sidecars = new Set(names.filter(name => name.endsWith(".title") || name.endsWith(".aside")));
 		for (const name of names.sort()) {
 			if (!name.endsWith(".json")) continue;
 			const stored = await readRecord(path.join(store.#directory, name));
 			if (!stored) continue;
 			const titleName = titleFileName(stored.record.id);
-			const title = titleNames.has(titleName) ? await readTitle(path.join(store.#directory, titleName)) : undefined;
+			const title = sidecars.has(titleName) ? await readTitle(path.join(store.#directory, titleName)) : undefined;
+			const aside = sidecars.has(`entry-${stored.record.id}.aside`);
+			const record = title === undefined ? stored.record : { ...stored.record, title };
 			// Recovery is only a view. CAS must compare the original disk bytes,
 			// and the live writer's lease prevents a recovered view stealing a turn.
-			store.#records.set(
-				stored.record.id,
-				snapshotRecord(title === undefined ? stored.record : { ...stored.record, title }, true),
-			);
+			store.#records.set(stored.record.id, snapshotRecord(aside ? { ...record, aside: true } : record, true));
 			store.#revisions.set(stored.record.id, stored.revision);
 		}
 		store.#refreshSnapshot();
@@ -185,9 +184,11 @@ export class BtwHistoryStore {
 	async #upsert(record: BtwHistoryRecord, retry: boolean): Promise<void> {
 		if (this.#writeError && !retry) throw this.#writeError;
 		// Capture before yielding: callers may keep mutating their streaming record.
-		const { title, ...fields } = record;
+		const { title, aside, ...fields } = record;
 		const saved = snapshotRecord(parseRecord(fields));
-		const snapshot = title === undefined ? saved : Object.freeze({ ...saved, title });
+		const snapshot = title === undefined && !aside
+			? saved
+			: Object.freeze({ ...saved, ...(title !== undefined && { title }), ...(aside && { aside }) });
 		if (this.#directory === undefined) {
 			this.#records.set(snapshot.id, snapshot);
 			this.#refreshSnapshot();
@@ -220,6 +221,9 @@ export class BtwHistoryStore {
 				const titlePath = path.join(directory, titleFileName(snapshot.id));
 				if (title === undefined) await fs.rm(titlePath, { force: true });
 				else await writeFileAtomically(titlePath, title);
+				const asidePath = path.join(directory, `entry-${snapshot.id}.aside`);
+				if (aside) await writeFileAtomically(asidePath, "");
+				else await fs.rm(asidePath, { force: true });
 			}
 			await writeFileAtomically(filePath, content);
 			this.#revisions.set(snapshot.id, new Bun.CryptoHasher("sha256").update(content).digest("hex"));

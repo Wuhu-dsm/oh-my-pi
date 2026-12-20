@@ -192,6 +192,40 @@ export function queueChipText(message: AgentMessage): string {
 	return customText ?? queuedTextContent(message) ?? (queuedImageContent(message) ? "[Image]" : "");
 }
 
+/** Editable text gaps separated by the existing, immutable rich-text atoms. */
+export function desktopQueueParts(document: readonly RichTextPart[]): (string | { atom: string })[] {
+	const parts: (string | { atom: string })[] = [];
+	let gap = "";
+	for (const part of document) {
+		if (typeof part === "string" || part.type === "md") {
+			gap += typeof part === "string" ? part : part.data;
+		} else {
+			const label = {
+				secret: "受保护内容", image: "图片", video: "视频", audio: "音频",
+				paste: "粘贴内容", model: "模型", skill: "技能", mention: "引用",
+			}[part.type];
+			parts.push(gap, { atom: label });
+			gap = "";
+		}
+	}
+	parts.push(gap);
+	return parts;
+}
+
+export function editQueuedDocument(
+	document: readonly RichTextPart[],
+	gaps: readonly string[],
+): readonly RichTextPart[] | undefined {
+	const atoms = document.filter(part => typeof part !== "string" && part.type !== "md");
+	if (gaps.length !== atoms.length + 1) return undefined;
+	const edited: RichTextPart[] = [];
+	for (const [index, text] of gaps.entries()) {
+		if (text) edited.push(text);
+		if (index < atoms.length) edited.push(atoms[index]!);
+	}
+	return edited.length === 1 && typeof edited[0] === "string" && !edited[0].trim() ? [] : edited;
+}
+
 /** Converts a queued user message to editor-restorable content. */
 export function toRestoredQueuedMessage(message: AgentMessage): RestoredQueuedMessage {
 	const richText = queueChipRichText(message);

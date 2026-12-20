@@ -625,6 +625,8 @@ export interface FollowUpOptions {
 	attribution?: MessageAttribution;
 	/** Called synchronously with the messages pushed onto the follow-up queue. See {@link PromptOptions.onPromptQueued}. */
 	onPromptQueued?: PromptOptions["onPromptQueued"];
+	/** A host submission's authorization must still hold after attachment preparation. */
+	current?: () => boolean;
 }
 
 /** Options for AgentSession.steer(). */

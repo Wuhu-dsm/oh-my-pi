@@ -93,6 +93,7 @@ import type { ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { DialogKind } from "../utils/run-status";
 import type { TokenRateReading } from "../utils/token-rate";
 import type { TranscriptReplica } from "./interactive/transcript-replica";
+import type { DesktopBtwBranch } from "../session/btw-turn";
 import type { BtwSpanMessage } from "./controllers/btw-controller";
 import type { EventController } from "./controllers/event-controller";
 import type { OAuthManualInputManager } from "./oauth-manual-input";
@@ -1200,6 +1201,7 @@ export interface InteractiveModeContext {
 		leafId: string,
 		sessionId: string,
 		images?: ImageContent[],
+		desktop?: DesktopBtwBranch,
 	): Promise<void>;
 	handleOmfgCommand(complaint: string): Promise<void>;
 	hasActiveOmfg(): boolean;

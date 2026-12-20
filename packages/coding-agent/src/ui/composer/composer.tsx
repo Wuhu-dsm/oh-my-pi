@@ -563,7 +563,7 @@ export class Composer {
 	 * Receives each submission (after atoms are expanded and the submit transform ran); replaces
 	 * the `onSubmit` option. The app's input loop sets it.
 	 */
-	onSubmit: ((text: string, richText: readonly RichTextPart[]) => void) | undefined;
+	onSubmit: ((text: string, richText: readonly RichTextPart[], desktop?: boolean) => void) | undefined;
 	/**
 	 * Receives every Vim yank, and anything stored into `"+`/`"*` (`register`), for the system
 	 * clipboard; linewise text ends in a newline.
@@ -2956,10 +2956,10 @@ export class Composer {
 	}
 
 	/** Send the draft: atoms expanded, the submit transform applied, then the draft cleared into history. */
-	submit(): void {
+	submit(desktop = false): void {
 		if (this.#disableSubmit()) return;
 		// Sent with its attachments: one still loading holds the submission until it is in.
-		if (this.afterAttachments(() => this.submit())) return;
+		if (this.afterAttachments(() => this.submit(desktop))) return;
 		const raw = this.#text();
 		if (raw.trim() === "" && !this.onSubmit) return;
 		this.#atomizeTyped(true);
@@ -2995,7 +2995,7 @@ export class Composer {
 		this.pendingImageLinks.push(...links);
 		this.pendingAudios.push(...audios);
 		this.pendingAudioLinks.push(...audioLinks);
-		(this.onSubmit ?? this.#options.onSubmit)?.(text, richText);
+		(this.onSubmit ?? this.#options.onSubmit)?.(text, richText, desktop);
 	}
 
 	#nativeSendable(): boolean {
@@ -3010,12 +3010,23 @@ export class Composer {
 	/** A Tern `send`: `text` goes through the submission path; the draft stays for local recall. */
 	#send(text: string): void {
 		if (!this.#nativeSendable() || text.trim() === "") return;
-		if (text !== this.#text()) {
+		const pasted = desktopRendering() ? this.resolveDesktopPaste?.(text) : undefined;
+		if (pasted === false) return;
+		if (pasted) {
+			// Expanding a clipboard reference may not manufacture a command that the
+			// mounted send validator never saw. Fenced source and XML stay literal.
+			const body = richTextToLlmText(pasted).trimStart();
+			if (/^(?:[!/]|\?(?!\?)|->|=>|agent:\/\/|\$\$?\s)/.test(body)) return;
+			this.clearDraft();
+			this.setRichText(pasted, []);
+		} else if (text !== this.#text()) {
 			this.clearDraft();
 			this.setText(text);
 		}
-		this.submit();
+		this.submit(desktopRendering());
 	}
+
+	resolveDesktopPaste?: (text: string) => readonly RichTextPart[] | false | undefined;
 
 	/** The typed part a popup item's label starts with, lowercased (marked natively): the token's last path segment, without its sigil. */
 	#completionMark(prefix: string): string {

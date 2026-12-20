@@ -4,10 +4,13 @@ import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { AudioContent, ImageContent } from "@oh-my-pi/pi-ai";
 import { createRoot, effect, type KeyEvent, type PasteEvent, type UiNode, untrack } from "@oh-my-pi/pi-tui";
 import type { InputEvent } from "@oh-my-pi/pi-tui/driver/index";
+import { accepts, inspectInput } from "@oh-my-pi/pi-tui/driver/ownership";
 import { emergencyTerminalRestore } from "@oh-my-pi/pi-tui/driver/session";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { isEnoent, logger, postmortem, sanitizeText } from "@oh-my-pi/pi-utils";
 import { flattenRichText, type RichText, type RichTextAtom, type RichTextPart } from "@oh-my-pi/pi-wire";
+import { DesktopPaste } from "../../desktop-paste";
+import type { SecretPasteAnswer, SecretPasteQuestion } from "../../ui/overlays/panels/secret-paste-prompt";
 import {
 	compactAudioAtoms,
 	compactImageAtoms,
@@ -399,6 +402,7 @@ export class InputController {
 	// Sequential index for `local://paste-N.md` references created by the large-paste
 	// flow. Seeded from 0 and bumped past existing paste files.
 	#pasteCounter = 0;
+	readonly #desktopPaste = new DesktopPaste();
 	// Bare command word held for a confirming second Enter (`input.bareSlashCommands`
 	// outside an empty session), bound to the session it was armed in. Any other
 	// submission disarms it; a session switch invalidates it, so a word armed in
@@ -545,19 +549,40 @@ export class InputController {
 		}
 	}
 
-	async #namePastedSecrets(text: string, spans: readonly DetectedSecretSpan[]): Promise<readonly RichTextPart[]> {
+	desktopPasteAction(value: unknown, current: () => boolean) {
+		return this.#desktopPaste.action(value, {
+			root: this.ctx.session.sessionId,
+			current,
+			detect: text => detectPastedSecrets(text, { assignments: true }),
+			protect: (text, spans, ask, stillCurrent) => {
+				const enabled = isSecretsPasteEnabled(cfgSecretsEnabled.get(this.ctx.settings));
+				return enabled ? this.#namePastedSecrets(text, spans, { ask, current: stillCurrent }) : Promise.resolve([text]);
+			},
+			save: (text, stillCurrent) => this.#savePasteFile(text, stillCurrent),
+		});
+	}
+
+	async #namePastedSecrets(
+		text: string,
+		spans: readonly DetectedSecretSpan[],
+		desktop?: {
+			ask(question: SecretPasteQuestion): Promise<SecretPasteAnswer | undefined>;
+			current(): boolean;
+		},
+	): Promise<readonly (string | Extract<RichTextAtom, { type: "secret" }>)[]> {
 		const session = this.ctx.session;
 		const sessionId = session.sessionId;
+		const current = () => session.sessionId === sessionId && this.ctx.session === session && (!desktop || desktop.current());
 		const store = await session.userSecretStore.catch(() => undefined);
 		const lock = currentTheme().symbols.symbol("chip.secret");
 		// Each distinct value's atom, or `undefined` once the user said it is not a secret.
 		const decided = new Map<string, Extract<RichTextAtom, { type: "secret" }> | undefined>();
 		const activeIds = new Set(session.obfuscator?.getNamedSecrets().map(entry => entry.id));
 		const total = new Set(spans.map(span => span.value)).size;
-		const parts: RichTextPart[] = [];
+		const parts: (string | Extract<RichTextAtom, { type: "secret" }>)[] = [];
 		let end = 0;
 		for (const span of spans) {
-			if (session.sessionId !== sessionId) return [];
+			if (!current()) return [];
 			let atom = decided.get(span.value);
 			if (!decided.has(span.value)) {
 				const activeId = session.obfuscator?.findNamedSecretIdByValue(span.value);
@@ -571,17 +596,20 @@ export class InputController {
 					);
 				} else {
 					const progress = total > 1 ? ` (${decided.size + 1}/${total})` : "";
-					const answer = await this.ctx.showSecretPastePrompt({
+					const question: SecretPasteQuestion = {
 						title: `Secret detected${progress}`,
 						secret: { kind: span.label, length: span.value.length, ...secretEnds(span.value) },
 						validate: name => {
 							if (!store) return "Can't save here; clear the name";
-							if (!normalizeSecretId(name)) return "Letters, digits, . - _";
+							const id = normalizeSecretId(name);
+							if (!id) return "Letters, digits, . - _";
 							if (isUnsafeSecretName(name, span.value)) return "Name gives the secret away";
+							if (desktop && store.has(id) && store.get(id) !== span.value) return "Name already exists";
 							return undefined;
 						},
-					});
-					if (session.sessionId !== sessionId) return [];
+					};
+					const answer = await (desktop ? desktop.ask(question) : this.ctx.showSecretPastePrompt(question));
+					if (!current()) return [];
 					if (answer?.kind === "plain") {
 						decided.set(span.value, undefined);
 						continue;
@@ -594,7 +622,7 @@ export class InputController {
 							undefined,
 							{ kind: "user" },
 						);
-						if (session.sessionId !== sessionId) return [];
+						if (!current()) return [];
 						if (!overwrite) id = undefined;
 					}
 					if (id && store) {
@@ -708,6 +736,7 @@ export class InputController {
 	setupKeyHandlers(): void {
 		for (const remove of this.#keyHooks.splice(0)) remove();
 		const composer = this.ctx.composer;
+		composer.resolveDesktopPaste = text => this.#desktopPaste.resolve(text, this.ctx.session.sessionId);
 		this.#draftText ??= composer.text();
 		this.#keyHooks.push(
 			composer.addKeyHandler(key => this.#onComposerKey(key)),
@@ -1632,7 +1661,22 @@ export class InputController {
 	}
 
 	setupEditorSubmitHandler(): void {
-		const submit = async (raw: string, document: readonly RichTextPart[]) => {
+		const submit = async (raw: string, document: readonly RichTextPart[], desktop: boolean) => {
+			const session = this.ctx.session;
+			const root = session.sessionId;
+			const binding = desktop ? inspectInput().binding : undefined;
+			const field = this.ctx.composer.field;
+			const current = desktop
+				? () => this.ctx.session === session && session.sessionId === root &&
+					this.ctx.composer.field === field && binding?.approval === "" && accepts(binding)
+				: undefined;
+			const desktopBusy = desktop && (session.isStreaming || session.isCompacting || session.isRetrying);
+			let desktopAdmitted = false;
+			const admitted = desktop ? () => {
+				if (desktopAdmitted) return;
+				desktopAdmitted = true;
+				session.recordDesktopQueueSubmission();
+			} : undefined;
 			const submittedText = raw;
 			const submittedImages = [...this.ctx.composer.pendingImages];
 			const submittedAudios = [...this.ctx.composer.pendingAudios];
@@ -1791,14 +1835,20 @@ export class InputController {
 
 			if (!text && !hasInputImages && !richText?.length) return;
 
-			const queueBody = parseQueueShorthand(text);
-			if (queueBody !== undefined) {
+			if (current?.() === false) return;
+			const queueCommand = desktop && submittedMode === "queue" ? parseSlashCommand(text) : undefined;
+			const shorthand = parseQueueShorthand(text);
+			if (queueCommand || shorthand !== undefined) {
+				const queueBody = queueCommand ? queueCommand.args : shorthand ?? "";
 				await this.#queueForYield(queueBody, {
 					historyText: text,
 					original: { text, richText },
-					richText: stripDraftPrefix(richText, 2),
+					richText: stripDraftPrefix(richText, queueCommand ? text.length - queueBody.length : 2),
 					images: inputImages,
 					imageLinks: inputImageLinks,
+					current,
+					admitted,
+					forceQueue: desktopBusy,
 				});
 				return;
 			}
@@ -1896,7 +1946,9 @@ export class InputController {
 				}
 				if (this.ctx.session.isCompacting) {
 					const images = inputImages && inputImages.length > 0 ? [...inputImages] : undefined;
-					this.ctx.queueCompactionMessage(text, "steer", images, { richText });
+					if (current?.() === false) return;
+					this.ctx.queueCompactionMessage(text, desktop ? "followUp" : "steer", images, { richText, preserveDraft: desktop });
+					admitted?.();
 					return;
 				}
 				if (await this.#invokeSkillCommand(text, "steer", inputImages, inputImageLinks, { richText })) {
@@ -1954,8 +2006,10 @@ export class InputController {
 
 			// Queue input during compaction
 			if (this.ctx.session.isCompacting) {
+				if (current?.() === false) return;
 				const images = inputImages && inputImages.length > 0 ? [...inputImages] : undefined;
-				this.ctx.queueCompactionMessage(text, "steer", images, { richText });
+				this.ctx.queueCompactionMessage(text, desktop ? "followUp" : "steer", images, { richText, preserveDraft: desktop });
+				admitted?.();
 				// An inline `/loop` body queued here arms the loop only when it is
 				// an actual model prompt. Skill/bash/python bodies never reach this
 				// branch, but an extension-command body would otherwise be retained
@@ -1980,7 +2034,8 @@ export class InputController {
 
 			// If streaming, use prompt() with steer behavior
 			// This handles extension commands (execute immediately), prompt template expansion, and queueing
-			if (this.ctx.session.isStreaming) {
+			if (this.ctx.session.isStreaming || desktopBusy) {
+				if (current?.() === false) return;
 				this.ctx.composer.addToHistory(text, richText);
 				// Enter already cleared the editor synchronously. A later clear here
 				// can erase the tail of an unbracketed paste arriving after Enter.
@@ -1999,9 +2054,23 @@ export class InputController {
 						question: richTextToLlmText(richText ?? text, { obfuscator: this.ctx.session.obfuscator }),
 						images,
 						draft: { text, richText, imageLinks: inputImageLinks },
+						onAdmitted: admitted,
 					}))
 				)
 					return;
+				if (desktop) {
+					try {
+						await this.ctx.withLocalSubmission(
+							text,
+							() => session.followUp(text, images, { richText, audios: inputAudios, current, onPromptQueued: admitted }),
+							{ imageCount: images?.length ?? 0, richText },
+						);
+					} catch (error) {
+						if (current?.()) this.#restoreFailedSubmission(richText ?? text, images, inputImageLinks, error);
+					}
+					this.ctx.updatePendingMessagesDisplay();
+					return;
+				}
 				// Record the signature so the queued message's eventual delivery
 				// (a user-role `message_start` event) leaves any draft the user has
 				// typed since queuing intact. Same protection as #783, applied to
@@ -2030,6 +2099,8 @@ export class InputController {
 			if (this.#capturesLoopPrompt()) {
 				this.ctx.setLoopPrompt(text);
 			}
+			if (current?.() === false) return;
+			if (desktop) session.setDesktopQueuePaused(false);
 			// First, move any pending bash components to chat
 			this.ctx.flushPendingExecRuns();
 
@@ -2077,7 +2148,8 @@ export class InputController {
 		// A queued `/compact` waits for Enter input taken before it to reach the session (skill
 		// expansion, `/queue`, mode commands), the same as for the follow-up key. The returned promise
 		// settles when this submission's dispatch ends.
-		this.ctx.composer.onSubmit = (text, richText) => this.#trackSubmission(text, richText, submit);
+		this.ctx.composer.onSubmit = (text, richText, desktop = false) =>
+			this.#trackSubmission(text, richText, (raw, document) => submit(raw, document, desktop));
 	}
 
 	/**
@@ -2702,8 +2774,12 @@ export class InputController {
 			images?: ImageContent[];
 			imageLinks?: (string | undefined)[];
 			original?: { text: string; richText?: readonly RichTextPart[] };
+			current?: () => boolean;
+			admitted?: () => void;
+			forceQueue?: boolean;
 		},
 	): Promise<void> {
+		if (options.current?.() === false) return;
 		const composer = this.ctx.composer;
 		const original = options.original ?? { text: options.historyText ?? text, richText: options.richText };
 		if (this.ctx.collabGuest) {
@@ -2744,6 +2820,7 @@ export class InputController {
 		this.releaseStaleYieldCompaction();
 		if (this.ctx.session.isCompacting || this.ctx.yieldCompaction) {
 			for (const message of messages) this.ctx.compactionQueuedMessages.push({ ...message, mode: "followUp" });
+			options.admitted?.();
 			this.ctx.updatePendingMessagesDisplay();
 			this.ctx.showStatus(
 				messages.length === 1
@@ -2754,7 +2831,8 @@ export class InputController {
 			return;
 		}
 
-		const startImmediately = !this.ctx.session.isStreaming && this.ctx.session.queuedMessageCount === 0;
+		const startImmediately =
+			!options.forceQueue && !this.ctx.session.isStreaming && this.ctx.session.queuedMessageCount === 0;
 		let queuedCount = 0;
 		try {
 			if (startImmediately) {
@@ -2803,7 +2881,11 @@ export class InputController {
 				const item = messages[queuedCount]!;
 				await this.ctx.withLocalSubmission(
 					item.text,
-					() => this.ctx.session.followUp(item.text, item.images, { richText: item.richText }),
+					() => this.ctx.session.followUp(item.text, item.images, {
+						richText: item.richText,
+						current: options.current,
+						onPromptQueued: options.admitted,
+					}),
 					{
 						imageCount: item.images?.length ?? 0,
 						richText: item.richText,
@@ -2812,6 +2894,7 @@ export class InputController {
 				queuedCount++;
 			}
 		} catch (error) {
+			if (options.current?.() === false) return;
 			if (queuedCount === 0) {
 				restoreDetachedDraft(composer, original.richText ?? original.text, options.images, options.imageLinks);
 			} else {
@@ -4008,28 +4091,34 @@ export class InputController {
 	 */
 	async #attachPasteAsFile(text: string, lineCount: number): Promise<void> {
 		try {
-			// Mirror the exact mapping the read tool's local:// resolver uses so a later
-			// `read local://paste-N.md` lands on the file written here.
-			const localRoot = resolveLocalRoot({
-				getArtifactsDir: () => this.ctx.sessionManager.getArtifactsDir(),
-				getSessionId: () => this.ctx.sessionManager.getSessionId(),
-			});
-			let name: string;
-			let filePath: string;
-			do {
-				this.#pasteCounter++;
-				name = `paste-${this.#pasteCounter}.md`;
-				filePath = path.join(localRoot, name);
-			} while (await Bun.file(filePath).exists());
-			await Bun.write(filePath, text);
-			this.ctx.composer.insertText(`local://${name} `);
-			this.ctx.showStatus(`Saved ${lineCount} pasted lines to local://${name}`);
+			const session = this.ctx.session;
+			const id = session.sessionId;
+			const uri = await this.#savePasteFile(text, () => this.ctx.session === session && session.sessionId === id);
+			if (!uri) return;
+			this.ctx.composer.insertText(`${uri} `);
+			this.ctx.showStatus(`Saved ${lineCount} pasted lines to ${uri}`);
 		} catch (error) {
 			logger.warn("failed to save large paste to file", {
 				error: error instanceof Error ? error.message : String(error),
 			});
 			this.ctx.composer.insertTextAttachment(text);
 			this.ctx.showError("Failed to save paste to a file — attached as a text chip instead");
+		}
+	}
+
+	/** The same session-local path mapping serves terminal and desktop pastes. */
+	async #savePasteFile(text: string, current: () => boolean): Promise<string | undefined> {
+		const localRoot = resolveLocalRoot({
+			getArtifactsDir: () => this.ctx.sessionManager.getArtifactsDir(),
+			getSessionId: () => this.ctx.sessionManager.getSessionId(),
+		});
+		while (current()) {
+			const name = `paste-${++this.#pasteCounter}.md`;
+			const file = path.join(localRoot, name);
+			if (await Bun.file(file).exists()) continue;
+			if (!current()) return;
+			await Bun.write(file, text);
+			return current() ? `local://${name}` : undefined;
 		}
 	}
 

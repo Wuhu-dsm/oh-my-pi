@@ -80,7 +80,7 @@ import type { WireReferenceResolver } from "../../../atoms";
 import { type EmbedHost, EmbedFigure, parseEmbed } from "../figures/embed";
 import { figureSegments, holdPartialEmbed, mightHaveFigures, SvgFence } from "../figures/figure-markdown";
 import type { FigureCell } from "../figures/svg";
-import { ChartFigure } from "../figures/table-chart";
+import { ChartFigure, tableChartSvg } from "../figures/table-chart";
 import "../../styles/figures/figure";
 import { settledRevision } from "../../shell/transcript";
 import { providerDisplayText, providerTextView } from "../provider-text";
@@ -96,6 +96,10 @@ import type { FleetView } from "../../fleet/types";
 
 /** Wrapped rows an error keeps while collapsed. */
 export const ERROR_PREVIEW_ROWS = 8;
+
+function desktopTranscript(): boolean {
+	return nativeRendering() && process.env.TERM_PROGRAM === "omp-bot";
+}
 
 /** Media from one grouped read, whether it returned image bytes, a file path, or both. */
 export interface ToolResultMedia {
@@ -225,6 +229,7 @@ type Part =
 	  }
 	| { kind: "spoken"; text: string }
 	| { kind: "chart"; source: string | Promise<void> }
+	| { kind: "desktopChart"; source: string }
 	| { kind: "svg"; source: string }
 	| { kind: "embed"; html: string }
 	/** Consecutive `<img>` embeds a native terminal lays out side by side. */
@@ -297,11 +302,15 @@ function hasVisibleText(content: AssistantMessage["content"][number]): boolean {
 	return content.type === "text" && canonicalizeMessage(content.text) !== "";
 }
 
-function thinkingText(block: ThinkingContent & { rawThinking?: string }, proseOnly: boolean): string | undefined {
+function thinkingText(
+	block: ThinkingContent & { rawThinking?: string },
+	proseOnly: boolean,
+	preserveWhitespace = false,
+): string | undefined {
 	// The streaming reveal already folded the displayed prefix. Don't strip its fences a second time.
 	const raw = block.rawThinking;
 	const text = raw === undefined ? formatThinkingForDisplay(block.thinking, proseOnly) : block.thinking;
-	return hasDisplayableThinking(raw ?? block.thinking, text) ? text.trim() : undefined;
+	return hasDisplayableThinking(raw ?? block.thinking, text) ? (preserveWhitespace ? text : text.trim()) : undefined;
 }
 
 /** Index of the thinking block being produced right now, if the tail of an unsettled reply is thinking. */
@@ -442,13 +451,14 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 		const expand = flag(model.expandThinking, false);
 		const showImages = flag(model.showImages, true);
 		const native = nativeRendering();
+		const desktop = desktopTranscript();
 		// Tern draws a reply's ```svg fences itself, as vectors in its own palette and fonts, streaming or settled.
 		const renderSvg = !native && flag(model.renderSvg, false) && showImages;
 		const renderEmbeds = flag(model.renderEmbeds, false);
 		const charts = flag(model.tableCharts, false) && showFigureImages();
 		const tail = finalized ? undefined : thinkingTail(answer);
 		const links = read(model.linkTargets);
-		const proseOnly = model.proseOnlyThinking ?? true;
+		const proseOnly = !desktop && (model.proseOnlyThinking ?? true);
 		let tailIndex = -1;
 		let lastVisible = -1;
 		for (let i = displayed.content.length - 1; i >= 0; i--) {
@@ -482,11 +492,11 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 			out.set(`k${first}`, {
 				kind: "thinking",
 				text: shown?.text ?? text,
-				marks: shown?.marks,
+				marks: desktop ? undefined : shown?.marks,
 				termChips: shown?.termChips,
 				live: thinkingLive,
 				stream: streaming,
-				collapsed: toggles.get(first) ?? (!thinkingLive && !expand),
+				collapsed: toggles.get(first) ?? (desktop && hide ? true : !thinkingLive && !expand),
 				tokens,
 				start,
 				took: thinkingLive ? undefined : took,
@@ -500,7 +510,7 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 		for (let i = 0; i < displayed.content.length; i++) {
 			const content = displayed.content[i]!;
 			const streaming = live && i === tailIndex;
-			if (content.type === "text" && !canonicalizeMessage(content.text)) continue;
+			if (content.type === "text" && !(desktop ? content.text : canonicalizeMessage(content.text))) continue;
 			if (content.type !== "thinking") finishThinking();
 			if (content.type === "text") {
 				const rendered =
@@ -516,6 +526,24 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 				if (model.spoken) {
 					const text = providerDisplayText(rendered.trim(), obfuscator, streaming, wireRefs);
 					out.set(`t${i}`, { kind: "spoken", text: replaceTabs(text) });
+					continue;
+				}
+				if (desktop) {
+					// Rune owns layout and tail handling. Keep one masked source per provider block
+					// and never resolve embeds or run the chart planner on behalf of the desktop.
+					const view = providerTextView(rendered, obfuscator, streaming, wireRefs);
+					const source = view?.text ?? rendered;
+					out.set(`t${i}`, {
+						kind: "text",
+						source,
+						native: source,
+						stream: streaming,
+					});
+					if (charts && !streaming && view === undefined && hasChartTable(source)) {
+						// The desktop uses only the in-process table planner, never a model judge.
+						const chart = tableChartSvg(source);
+						if (chart) out.set(`c${i}`, { kind: "desktopChart", source: chart });
+					}
 					continue;
 				}
 				let count = 0;
@@ -606,7 +634,7 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 				}
 			} else if (content.type === "thinking") {
 				const ordinal = thinkingIndex++;
-				const text = thinkingText(content, proseOnly);
+				const text = thinkingText(content, proseOnly, desktop);
 				if (!text) continue;
 				const thinkingLive = i === liveThought;
 				let clock = clocks.get(i);
@@ -616,7 +644,7 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 				} else if (clock && clock.end === undefined) {
 					clock.end = untrack(now);
 				}
-				if (hide) continue;
+				if (hide && !desktop) continue;
 				const took = content.duration ?? (clock?.end === undefined ? undefined : clock.end - clock.start);
 				const count = thinkingLive ? tokens : (clock?.tokens ?? 0);
 				if (!run) {
@@ -636,8 +664,8 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 						text: providerDisplayText(content.thinking, obfuscator, streaming),
 					});
 				}
-				// Plain terminals render independent Markdown blocks, with extension output beneath each.
-				if (!native) finishThinking();
+				// The desktop keeps provider blocks separate for source-aligned selection.
+				if (!native || desktop) finishThinking();
 			} else if (content.type === "image" && content.data && content.mimeType && showImages) {
 				out.set(`i${i}`, { kind: "image", image: content, tool: false });
 			}
@@ -904,13 +932,26 @@ function ReplyPart(props: {
 				marks={() => prose()?.marks}
 				stream={() => (text()?.stream ? true : undefined)}
 				// Held before it was trimmed: a second hold would take the finished row for a partial one.
-				prepared={() => (text()?.stream ? true : undefined)}
+				prepared={() => (desktopTranscript() || text()?.stream ? true : undefined)}
 				term={() => ({
 					source: text()?.source,
 					chips: text()?.termChips,
 					links: text()?.links,
 					deferFigures: text()?.deferFigures,
 				})}
+			/>
+		);
+	}
+	if (kind === "desktopChart") {
+		return (
+			<code
+				key={slot}
+				role="omp.figure.chart"
+				lang="svg"
+				text={() => {
+					const part = props.part();
+					return part?.kind === "desktopChart" ? part.source : "";
+				}}
 			/>
 		);
 	}
@@ -1037,12 +1078,13 @@ function ReplyPart(props: {
 					key="body"
 					text={() => {
 						const part = thinking();
-						return part?.stream && !part.marks?.length
+						return part?.stream && !part.marks?.length && !desktopTranscript()
 							? speculativeStreamingSource(part.text)
 							: (part?.text ?? "");
 					}}
 					marks={() => thinking()?.marks}
 					stream={() => (thinking()?.stream ? true : undefined)}
+					prepared={() => (desktopTranscript() ? true : undefined)}
 					term={() => ({ source: thinking()?.text, chips: thinking()?.termChips })}
 				/>
 			</section>

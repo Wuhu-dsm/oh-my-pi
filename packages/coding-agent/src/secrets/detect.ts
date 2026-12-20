@@ -26,6 +26,7 @@ const PATTERNS = CREDENTIAL_PATTERNS.map(pattern => ({
 	regex: new RegExp(pattern.source, `${pattern.flags ?? ""}g`),
 }));
 const URL_PASSWORD_RE = new RegExp(CONNECTION_URL_PASSWORD_RE.source.slice(1), "dgi");
+const PASTE_ASSIGNMENT_RE = /(?:^|[^\w.-])["']?(password|api[_ -]?key)["']?[ \t]*[:=][ \t]*(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|([^\s"'`,;<>()[\]{}]{8,}))/dgi;
 const PLACEHOLDER_RE = /^\$\$[\s\S]*\$\$$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NON_SECRET_TOKEN_RE = /^(?:@s:|[a-z][a-z0-9+.-]*:\/\/|\.{1,2}\/|~\/|[a-z]:[\\/]|[a-z_]\w*=(?=[^=]))/i;
@@ -56,7 +57,7 @@ const TOKEN_CHARS_RE = /^[\x21-\x7e]+$/;
 const MAX_CHARS_PER_TOKEN = 2.5;
 
 /** Find likely secrets in pasted text, without consulting the environment or mutating any store. */
-export function detectPastedSecrets(text: string): DetectedSecretSpan[] {
+export function detectPastedSecrets(text: string, options?: { readonly assignments?: boolean }): DetectedSecretSpan[] {
 	const spans: DetectedSecretSpan[] = [];
 	for (const { name, regex } of PATTERNS) {
 		for (const match of text.matchAll(regex)) {
@@ -75,6 +76,18 @@ export function detectPastedSecrets(text: string): DetectedSecretSpan[] {
 		if (value.length < 8) continue;
 		const [start, end] = match.indices![1]!;
 		spans.push({ start, end, value, kind: "url-password", label: "URL password" });
+	}
+	if (options?.assignments) {
+		for (const match of text.matchAll(PASTE_ASSIGNMENT_RE)) {
+			const idx = match[2] !== undefined ? 2 : match[3] !== undefined ? 3 : 4;
+			const value = match[idx];
+			const range = match.indices?.[idx];
+			if (!value || !range || PLACEHOLDER_RE.test(value) || /^\$|^<[^>]+>$|^process\.env\.|^os\.environ\b/.test(value)) continue;
+			if (idx === 4 && /^[ \t]*[([]/.test(text.slice(range[1]))) continue;
+			const [start, end] = range;
+			const label = match[1].toLowerCase() === "password" ? "Password" : "API Key";
+			spans.push({ start, end, value, kind: "pattern", label });
+		}
 	}
 	if (spans.length > 1) return deduplicateSpans(spans);
 	if (spans.length === 0) {

@@ -4168,6 +4168,13 @@ export class TurnRecovery {
 		return abortedToolCallTail(this.#retryTranscript());
 	}
 
+	canRetry(prunedTerminalFailure?: AssistantMessage): boolean {
+		const messages = this.#host.agent.state.messages;
+		return Boolean(prunedTerminalFailure) || retryableAssistantTurnEnd(messages) !== undefined ||
+			(messages[conversationEnd(messages) - 1]?.role !== "assistant" &&
+				retryableAssistantTurnEnd(this.#retryTranscript()) !== undefined);
+	}
+
 	/** A failed turn may be absent from provider context, but one before /clear is not retryable. */
 	#retryTranscript(): AgentMessage[] {
 		return this.#host.sessionManager.buildSessionContext({ transcript: true, collapseCompactedHistory: true })
@@ -4204,8 +4211,13 @@ export class TurnRecovery {
 	 *
 	 * @returns true if retry was initiated, false if no failed turn to retry or agent is busy
 	 */
-	async retry(prunedTerminalFailure?: AssistantMessage, options?: { replayTools?: boolean }): Promise<boolean> {
-		if (this.#host.isStreaming() || this.#host.isCompacting() || this.isRetrying) return false;
+	async retry(
+		prunedTerminalFailure?: AssistantMessage,
+		options?: { replayTools?: boolean; current?: () => boolean },
+	): Promise<boolean> {
+		if (options?.current?.() === false || this.#host.isStreaming() || this.#host.isCompacting() || this.isRetrying) {
+			return false;
+		}
 
 		const replayTools = options?.replayTools !== false;
 		const messages = this.#host.agent.state.messages;
@@ -4213,7 +4225,7 @@ export class TurnRecovery {
 		if (activeTurnEnd !== undefined) {
 			const replayStart = replayTools ? toolReplayStart(messages) : undefined;
 			if (replayStart !== undefined) {
-				await this.#stripForToolReplay(messages, replayStart);
+				if (!(await this.#stripForToolReplay(messages, replayStart, options?.current))) return false;
 			} else {
 				// Remove the failed/aborted assistant message plus its synthetic tool
 				// results (same as auto-retry does before re-attempting), keeping the
@@ -4231,8 +4243,11 @@ export class TurnRecovery {
 			// The boundary is already gone from active context; when the intact
 			// failed batch is still the tail, replay the tools directly.
 			const replayStart = replayTools ? toolReplayStart(messages) : undefined;
-			if (replayStart !== undefined) await this.#stripForToolReplay(messages, replayStart);
+			if (replayStart !== undefined && !(await this.#stripForToolReplay(messages, replayStart, options?.current))) {
+				return false;
+			}
 		}
+		if (options?.current?.() === false) return false;
 
 		// Reset retry budget for a fresh attempt
 		this.#retryAttempt = 0;
@@ -4270,7 +4285,11 @@ export class TurnRecovery {
 	 * on replay — then cut the active context to the same point. Trailing eval
 	 * snapshots go too: none may sit between the calls and their re-run results.
 	 */
-	async #stripForToolReplay(messages: readonly AgentMessage[], replayStart: number): Promise<void> {
+	async #stripForToolReplay(
+		messages: readonly AgentMessage[],
+		replayStart: number,
+		current?: () => boolean,
+	): Promise<boolean> {
 		const tail = messages[conversationEnd(messages) - 1];
 		if (tail?.role === "assistant") {
 			try {
@@ -4281,6 +4300,7 @@ export class TurnRecovery {
 				});
 			}
 		}
+		if (current?.() === false) return false;
 		const anchor = messages[replayStart - 1] as AssistantMessage;
 		const branch = this.#host.sessionManager.getBranchView();
 		const anchorEntry = this.#assistantBranchEntry(branch, anchor);
@@ -4290,5 +4310,6 @@ export class TurnRecovery {
 			});
 		}
 		this.#host.agent.replaceMessages(messages.slice(0, replayStart));
+		return true;
 	}
 }

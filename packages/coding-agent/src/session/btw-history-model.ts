@@ -18,6 +18,7 @@ export interface BtwHistoryRecord extends BtwHistoryTurn {
 	leafId: string | null;
 	/** Display heading for the topic, e.g. `/sitrep`; `question` keeps the full text sent to the model. */
 	title?: string;
+	aside?: true;
 	followUps?: readonly BtwHistoryTurn[];
 }
 

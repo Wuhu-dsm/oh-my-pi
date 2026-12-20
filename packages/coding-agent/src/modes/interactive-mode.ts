@@ -142,6 +142,7 @@ import type { ForeignSessionSource } from "../session/foreign-session-store";
 import { HistoryStorage } from "../session/history-storage";
 import { syncTextPrediction, textPredictionBackend } from "../predict/client";
 import { USER_INTERRUPT_LABEL } from "../session/messages";
+import { decodePixels } from "../utils/image-resize";
 import { resolveMarkdownLinkHrefs } from "../internal-urls/hyperlink-targets";
 import type { ResolveContext } from "../internal-urls/index";
 import { formatQueuedRichText, stripDraftPrefix } from "./view-model/prompt/queue-input";
@@ -252,6 +253,7 @@ import {
 import { type PlanSaveOverlayResult } from "./view-model/overlays/plan-save-overlay";
 import { ServedModelTracker } from "../session/transcript/served-model-marker";
 
+import type { DesktopBtwBranch } from "../session/btw-turn";
 import { BtwController, type BtwSpanMessage } from "./controllers/btw-controller";
 import { CleanseCommandController } from "./controllers/cleanse-command-controller";
 import { CommandController } from "./controllers/command-controller";
@@ -959,6 +961,15 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#display.expandThinkingBlocks.set(on);
 	}
 	compactionQueuedMessages: CompactionQueuedMessage[] = [];
+	readonly #desktopCompactionIds = new WeakMap<CompactionQueuedMessage, string>();
+	readonly #desktopQueuePreviews = new WeakMap<ImageContent, { w: number; h: number; rgba: string } | null>();
+	#desktopCompactionSequence = 0;
+	desktopCompactionUndo: {
+		id: string;
+		item: CompactionQueuedMessage;
+		before: CompactionQueuedMessage | undefined;
+		after: CompactionQueuedMessage | undefined;
+	} | undefined;
 	yieldCompaction: YieldCompaction | undefined = undefined;
 	compactionQueueOrigin: ConversationPosition | undefined = undefined;
 	pendingTools = new Map<string, PendingTool>();
@@ -2630,6 +2641,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			}),
 			// Fork and branch adopt a new session file without retitling.
 			this.session.registerSessionChangeCallback(() => {
+				this.desktopCompactionUndo = undefined;
 				reportTernSession();
 				void this.#syncSessionPinned();
 			}),
@@ -7524,7 +7536,42 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#uiHelpers.clearEditor();
 	}
 
+	desktopCompactionId(item: CompactionQueuedMessage): string | undefined {
+		return this.#desktopCompactionIds.get(item);
+	}
+
+	desktopQueuePreview(image: ImageContent | undefined) {
+		return image === undefined ? undefined : this.#desktopQueuePreviews.get(image) ?? undefined;
+	}
+
+	#prepareDesktopQueuePreview(image: ImageContent | undefined): void {
+		if (!image || this.#desktopQueuePreviews.has(image)) return;
+		const root = this.session.sessionId;
+		this.#desktopQueuePreviews.set(image, null);
+		void decodePixels(Buffer.from(image.data, "base64"), 24).then(decoded => {
+			if (!decoded) return;
+			this.#desktopQueuePreviews.set(image, {
+				w: decoded.width, h: decoded.height, rgba: Buffer.from(decoded.pixels).toString("hex"),
+			});
+			if (this.session.sessionId === root) this.session.refreshDesktopQueueProjection();
+		}, () => {});
+	}
+
 	updatePendingMessagesDisplay(): void {
+		const desktop = process.env.TERM_PROGRAM === "omp-bot";
+		for (const item of this.compactionQueuedMessages) {
+			if (!this.#desktopCompactionIds.has(item)) {
+				this.#desktopCompactionIds.set(item, `c-${this.session.sessionId}-${++this.#desktopCompactionSequence}`);
+			}
+			if (desktop) this.#prepareDesktopQueuePreview(item.images?.[0]);
+		}
+		if (desktop) {
+			for (const { message } of this.session.desktopQueueEntries()) {
+				if ("content" in message && typeof message.content !== "string") {
+					this.#prepareDesktopQueuePreview(message.content.find(part => part.type === "image"));
+				}
+			}
+		}
 		this.#uiHelpers.updatePendingMessagesDisplay();
 	}
 
@@ -8135,6 +8182,10 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#inputController.handleDequeue();
 	}
 
+	desktopRestoreQueue(): boolean {
+		return this.#inputController.restoreQueuedMessagesToEditor() > 0;
+	}
+
 	restoreCompactionQueueToEditor(status?: string): void {
 		this.#inputController.restoreCompactionQueueToEditor(status);
 	}
@@ -8161,6 +8212,10 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	handleBtwCommand(question: string, images?: ImageContent[], title?: string): Promise<boolean> {
 		return this.#btwController.start(question, images, title);
+	}
+
+	get desktopSide() {
+		return this.#btwController;
 	}
 
 	handleTanCommand(work: string, images?: ImageContent[]): Promise<boolean> {
@@ -8254,9 +8309,10 @@ export class InteractiveMode implements InteractiveModeContext {
 		leafId: string,
 		sessionId: string,
 		images?: ImageContent[],
+		desktop?: DesktopBtwBranch,
 	): Promise<void> {
 		try {
-			const result = await this.session.branchFromBtw(question, assistantMessage, leafId, sessionId, images);
+			const result = await this.session.branchFromBtw(question, assistantMessage, leafId, sessionId, images, desktop);
 			if (result.cancelled) return;
 			await this.#disposeSideRequests();
 			await this.renderInitialMessages({ clearTerminalHistory: true });
@@ -8455,6 +8511,16 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	showSecretPastePrompt(question: SecretPasteQuestion): Promise<SecretPasteAnswer | undefined> {
 		return this.#extensionUiController.showSecretPastePrompt(question);
+	}
+
+	desktopPasteAction(action: unknown, current: () => boolean) {
+		const session = this.session;
+		const id = session.sessionId;
+		const field = this.composer.field;
+		return this.#inputController.desktopPasteAction(action, () =>
+			current() && this.session === session && session.sessionId === id
+			&& this.composer.field === field && !this.approvalOwnsComposer && !this.isBtwFocused,
+		);
 	}
 
 	invalidateSecretsAutocomplete(): void {

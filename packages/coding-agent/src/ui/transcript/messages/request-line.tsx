@@ -27,7 +27,7 @@
  * `omp.marker.request` divider.
  */
 import type { AssistantMessage, ProviderRetry } from "@oh-my-pi/pi-ai";
-import { type Accessor, computed, effect, type JSXNode, onCleanup, signal, untrack } from "@oh-my-pi/pi-tui";
+import { type Accessor, computed, effect, type JSXNode, nativeRendering, onCleanup, signal, untrack } from "@oh-my-pi/pi-tui";
 import { sparkline } from "@oh-my-pi/pi-tui/term/painters/chart";
 import { formatBytes, formatDuration, formatNumber } from "@oh-my-pi/pi-utils";
 import type { TspSpan } from "@oh-my-pi/pi-wire";
@@ -258,12 +258,31 @@ export function RequestLine(props: {
 		const trace = props.trace();
 		if (!trace || trace.endedAt !== undefined || props.finalized()) return undefined;
 		const now = Date.now();
-		const phase = requestPhase(trace, now);
+		let phase = requestPhase(trace, now);
 		const delay = props.delayMs() ?? DEFAULT_DELAY_MS;
-		if (now - trace.startedAt < delay) return undefined;
-		// A reply showing content keeps the line hidden until its request stalls: retrying, restarting, or silent for the delay.
-		const stalled = phase.kind === "silent" ? phase.silenceMs >= delay : phase.kind !== "receiving";
-		if (props.content() && !stalled) return undefined;
+		if (nativeRendering() && process.env.TERM_PROGRAM === "omp-bot") {
+			// Headers, retry and data frames each start a fresh no-progress interval.
+			// Pings show the transport is alive, but do not advance the reply.
+			const since = Math.max(
+				trace.lastFrameAt ?? trace.startedAt,
+				trace.response?.at ?? trace.startedAt,
+				trace.retries.at(-1)?.at ?? trace.startedAt,
+			);
+			if (now - since < delay) return undefined;
+			if (phase.kind === "receiving") {
+				const ping = trace.lastPingAt;
+				phase = {
+					kind: "silent",
+					silenceMs: now - since,
+					pingAgoMs: ping !== undefined && ping > since ? now - ping : undefined,
+				};
+			}
+		} else {
+			if (now - trace.startedAt < delay) return undefined;
+			// A reply showing content keeps the line hidden until its request stalls.
+			const stalled = phase.kind === "silent" ? phase.silenceMs >= delay : phase.kind !== "receiving";
+			if (props.content() && !stalled) return undefined;
+		}
 		return {
 			head: headRow(trace, phase),
 			details: detailRows(trace, now),
