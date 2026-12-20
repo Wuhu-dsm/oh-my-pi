@@ -131,6 +131,10 @@ export function btwHistoryAssistant(turn: BtwHistoryTurn, model: Model): Assista
 	};
 }
 
+function promptQuestion(turn: Pick<BtwHistoryTurn, "question" | "fileContext">): string {
+	return turn.fileContext ? `${turn.question}\n\n${turn.fileContext}` : turn.question;
+}
+
 /**
  * Run one `/btw` question as an ephemeral turn; earlier turns of its topic are replayed as context.
  * Not `async`: returns the session's own promise so callers settle on the same tick as the turn.
@@ -139,6 +143,7 @@ export function runBtwTurn(
 	session: Pick<AgentSession, "model" | "runEphemeralTurn">,
 	args: BtwPromptFlags & {
 		question: string;
+		fileContext?: string;
 		/** Images attached to this question; earlier turns replay their own. */
 		images?: ImageContent[];
 		history?: readonly BtwHistoryTurn[];
@@ -157,7 +162,7 @@ export function runBtwTurn(
 	const history: Message[] = args.replay ? [...args.replay] : [];
 	if (!args.replay) {
 		for (const turn of args.history ?? []) {
-			history.push(btwPromptMessage(turn.question, turn.images, args, turn.createdAt));
+			history.push(btwPromptMessage(promptQuestion(turn), turn.images, args, turn.createdAt));
 			if (!turn.answer) continue;
 			// Saved BTW history contains visible text, not provider-native reasoning
 			// or replay signatures. These are context messages, not new billed turns.
@@ -166,7 +171,7 @@ export function runBtwTurn(
 	}
 	return session.runEphemeralTurn({
 		promptText: prompt.render(btwUserPrompt, {
-			question: args.question,
+			question: promptQuestion(args),
 			inject: args.inject,
 			working: args.working,
 		}),

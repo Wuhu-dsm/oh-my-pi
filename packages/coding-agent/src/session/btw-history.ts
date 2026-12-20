@@ -22,6 +22,7 @@ const imageSchema = type({ type: "'image'", data: "string", mimeType: "string" }
 const turnFields = {
 	question: "string",
 	"images?": imageSchema.array(),
+	"fileContext?": "string",
 	answer: "string",
 	status: "'running' | 'complete' | 'cancelled' | 'error' | 'interrupted'",
 	createdAt: "0 <= number <= 8640000000000000",

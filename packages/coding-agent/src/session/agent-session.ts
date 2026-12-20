@@ -1073,6 +1073,7 @@ type ScheduledAgentContinueOptions = AgentContinueOptions & {
 	delayMs?: number;
 	generation?: number;
 	shouldContinue?: () => boolean;
+	prepareRetry?: () => boolean;
 	onSkip?: (reason: AgentContinueSkipReason) => void;
 	onError?: (error: unknown) => void;
 	/** Messages the continued turn answers, handed to the turn observer (see `#startTurnObservation`). */
@@ -7054,7 +7055,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 			for (;;) {
 				try {
-					if (!this.agent.state.isStreaming) onStart?.();
+					if (!this.agent.state.isStreaming) {
+						if (request.options.prepareRetry?.() === false) {
+							return { status: "skipped", reason: "should-continue-false" };
+						}
+						onStart?.();
+					}
 					await this.agent.continue(signal, request.options);
 					return { status: "completed" };
 				} catch (error) {

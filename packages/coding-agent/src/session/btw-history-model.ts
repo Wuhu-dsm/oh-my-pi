@@ -6,6 +6,8 @@ export interface BtwHistoryTurn {
 	question: string;
 	/** Images attached to the question, sent again with it on later follow-ups. */
 	images?: readonly ImageContent[];
+	/** Snapshot of verified text files. A replay never reopens paths from the question. */
+	fileContext?: string;
 	answer: string;
 	status: "running" | "complete" | "cancelled" | "error" | "interrupted";
 	createdAt: number;

@@ -372,6 +372,7 @@ export interface TurnRecoveryHost {
 			delayMs?: number;
 			generation?: number;
 			shouldContinue?: () => boolean;
+			prepareRetry?: () => boolean;
 			/** Called when the scheduled continuation is dropped without running. */
 			onSkip?: () => void;
 			onError?: (error: unknown) => void;
@@ -4219,42 +4220,49 @@ export class TurnRecovery {
 			return false;
 		}
 
-		const replayTools = options?.replayTools !== false;
 		const messages = this.#host.agent.state.messages;
 		const activeTurnEnd = prunedTerminalFailure ? undefined : retryableAssistantTurnEnd(messages);
-		if (activeTurnEnd !== undefined) {
-			const replayStart = replayTools ? toolReplayStart(messages) : undefined;
+		if (!prunedTerminalFailure && activeTurnEnd === undefined && retryableAssistantTurnEnd(this.#retryTranscript()) === undefined) {
+			return false;
+		}
+		const replayStart = !prunedTerminalFailure && options?.replayTools !== false ? toolReplayStart(messages) : undefined;
+		const generation = this.#host.promptGeneration();
+		const current = options?.current;
+		const tail = messages.at(-1);
+		const boundary = messages[conversationEnd(messages) - 1];
+		if (replayStart !== undefined && boundary?.role === "assistant") {
+			try {
+				await this.#host.waitForSessionMessagePersistence(boundary);
+			} catch (err) {
+				logger.debug("Tool replay: boundary persistence wait failed", {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+		const prepare = () => {
+			if (current && (!current() || generation !== this.#host.promptGeneration() ||
+				messages !== this.#host.agent.state.messages || tail !== messages.at(-1))) return false;
 			if (replayStart !== undefined) {
-				if (!(await this.#stripForToolReplay(messages, replayStart, options?.current))) return false;
-			} else {
-				// Remove the failed/aborted assistant message plus its synthetic tool
-				// results (same as auto-retry does before re-attempting), keeping the
-				// trailing context deliveries the continuation is sent with.
+				this.#stripForToolReplay(messages, replayStart);
+			} else if (activeTurnEnd !== undefined) {
 				this.#host.agent.replaceMessages([
 					...messages.slice(0, activeTurnEnd - 1),
 					...messages.slice(conversationEnd(messages)),
 				]);
 			}
-		} else if (!prunedTerminalFailure) {
-			// A restored session already dropped the failed assistant turn (and its
-			// paired synthetic tool results) from provider context, so the persisted
-			// display transcript is the source of truth for a retryable failed tail.
-			if (retryableAssistantTurnEnd(this.#retryTranscript()) === undefined) return false;
-			// The boundary is already gone from active context; when the intact
-			// failed batch is still the tail, replay the tools directly.
-			const replayStart = replayTools ? toolReplayStart(messages) : undefined;
-			if (replayStart !== undefined && !(await this.#stripForToolReplay(messages, replayStart, options?.current))) {
-				return false;
-			}
+			this.#retryAttempt = 0;
+			return true;
+		};
+		// A skipped desktop retry must leave the failed turn and its persisted tool branch intact.
+		if (current) {
+			if (!current()) return false;
+			this.#host.scheduleAgentContinue({
+				source: "manual-retry", delayMs: 1, generation, shouldContinue: current, prepareRetry: prepare,
+			});
+		} else {
+			prepare();
+			this.#host.scheduleAgentContinue({ source: "manual-retry", delayMs: 1 });
 		}
-		if (options?.current?.() === false) return false;
-
-		// Reset retry budget for a fresh attempt
-		this.#retryAttempt = 0;
-
-		// Re-attempt the turn
-		this.#host.scheduleAgentContinue({ source: "manual-retry", delayMs: 1 });
-
 		return true;
 	}
 	/**
@@ -4285,22 +4293,7 @@ export class TurnRecovery {
 	 * on replay — then cut the active context to the same point. Trailing eval
 	 * snapshots go too: none may sit between the calls and their re-run results.
 	 */
-	async #stripForToolReplay(
-		messages: readonly AgentMessage[],
-		replayStart: number,
-		current?: () => boolean,
-	): Promise<boolean> {
-		const tail = messages[conversationEnd(messages) - 1];
-		if (tail?.role === "assistant") {
-			try {
-				await this.#host.waitForSessionMessagePersistence(tail);
-			} catch (err) {
-				logger.debug("Tool replay: boundary persistence wait failed", {
-					error: err instanceof Error ? err.message : String(err),
-				});
-			}
-		}
-		if (current?.() === false) return false;
+	#stripForToolReplay(messages: readonly AgentMessage[], replayStart: number): void {
 		const anchor = messages[replayStart - 1] as AssistantMessage;
 		const branch = this.#host.sessionManager.getBranchView();
 		const anchorEntry = this.#assistantBranchEntry(branch, anchor);
@@ -4310,6 +4303,5 @@ export class TurnRecovery {
 			});
 		}
 		this.#host.agent.replaceMessages(messages.slice(0, replayStart));
-		return true;
 	}
 }

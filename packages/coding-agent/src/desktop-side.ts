@@ -9,20 +9,17 @@ function decode(action: unknown): DesktopBtwAction | undefined {
 		case "follow": {
 			if (!("text" in action) || typeof action.text !== "string" || action.text.includes("omp-paste:")) return;
 			const refs = "refs" in action ? action.refs : undefined;
-			let suffix = "";
-			if (typeof refs === "string") suffix = refs;
-			else if (Array.isArray(refs) && refs.every((ref): ref is string => typeof ref === "string")) suffix = refs.join("\n");
-			else if (refs !== undefined) return;
-			const text = suffix && action.text ? `${action.text}\n${suffix}` : suffix || action.text;
-			if (action.kind === "start") return { kind: "start", text };
-			return id ? { kind: "follow", id, text } : undefined;
+			if (refs !== undefined && typeof refs !== "string") return;
+			const text = action.text;
+			if (action.kind === "start") return { kind: "start", text, refs };
+			return id ? { kind: "follow", id, text, refs } : undefined;
 		}
 		case "stop":
 		case "retry":
 		case "branch":
 		case "inject":
 			return id && "turn" in action && typeof action.turn === "string"
-				? { kind: "inject", id, turn: action.turn }
+				? { kind: action.kind, id, turn: action.turn }
 				: undefined;
 	}
 }
