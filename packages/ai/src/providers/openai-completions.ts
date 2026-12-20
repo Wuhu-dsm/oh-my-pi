@@ -935,6 +935,20 @@ function createOpenAICompletionsStreamError(chunk: unknown, provider: string): E
 	return new AIError.ProviderHttpError(`${status} ${detail}`, status, { code: parsed.code });
 }
 
+// Only the desktop host owns this provider. A dropped response does not imply
+// the local server failed to accept the request.
+function desktopLocal(model: Model<"openai-completions">): boolean {
+	return model.provider === "localtest" && $env.TERM_PROGRAM === "omp-bot";
+}
+
+function localFailure(error: unknown): Error {
+	const status = AIError.status(error);
+	const message = status === 401 || status === 403
+		? "本机模型拒绝访问，请检查密钥后重新打开。"
+		: "本机模型请求失败，请检查服务后再试。";
+	return status === undefined ? new Error(message) : new AIError.ProviderHttpError(message, status);
+}
+
 const streamOpenAICompletionsOnce = (
 	model: Model<"openai-completions">,
 	context: Context,
@@ -1109,6 +1123,7 @@ const streamOpenAICompletionsOnce = (
 			try {
 				openaiStream = await createCompletionsStream();
 			} catch (error) {
+				if (desktopLocal(model)) throw error;
 				const capturedErrorResponse = error instanceof OpenAIHttpError ? error.captured : undefined;
 				// A caller disable with a retained effort preference is still an
 				// explicit disable: without this, a fieldless rejection of the
@@ -2104,6 +2119,12 @@ const streamOpenAICompletionsOnce = (
 			try {
 				finishOpenBlocksOnError();
 			} catch {}
+			// A server can echo the Authorization header in both HTTP and in-band
+			// stream errors. Discard its text before diagnostics and session storage.
+			if (desktopLocal(model)) {
+				error = localFailure(error);
+				rawRequestDump = undefined;
+			}
 			const capturedErrorResponse = error instanceof OpenAIHttpError ? error.captured : undefined;
 			const result = await AIError.finalize(error, {
 				api: model.api,
@@ -2150,10 +2171,12 @@ function resolveOpenAICompletionsCompat(model: Model<"openai-completions">): Mod
  */
 export const streamOpenAICompletions: StreamFunction<"openai-completions"> = (model, context, options) => {
 	const resolvedModel = resolveOpenAICompletionsCompat(model);
+	const local = desktopLocal(resolvedModel);
+	if (local) options = { ...options, maxHttpAttempts: 1 };
 	// Defused here, where the healing scanner is built: no caller gets one without the other.
 	return withDefusedToolMarkup(resolvedModel, context, wire =>
 		withReplaySafeStreamRetry(resolvedModel, wire, options, streamOpenAICompletionsOnce, {
-			retryEmptyCompletion: true,
+			retryEmptyCompletion: !local,
 			retryProviderErrors: options?.maxHttpAttempts === undefined,
 			maxProviderErrorRetries: 1,
 		}),
