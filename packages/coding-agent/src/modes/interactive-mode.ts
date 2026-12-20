@@ -2238,11 +2238,11 @@ export class InteractiveMode implements InteractiveModeContext {
 		await this.#frame.start({ clearHistory, resizeScrollback: cfgTuiResizeScrollback.get(this.settings) });
 	}
 
-	/** The terminal renderer's presented frames, for `/record` and the live stream (none natively). */
+	/** 原生界面按需生成只读行帧，沿用录制和直播的输入格式。 */
 	#frameSource(): StreamFrameSource {
 		return {
 			size: () => untrack(this.shell.size),
-			onFrame: listener => this.shell.host?.onFrame(listener) ?? (() => {}),
+			onFrame: listener => this.shell.host?.onFrame(listener, true) ?? (() => {}),
 			current: () => this.#lastFrame,
 		};
 	}
@@ -6987,7 +6987,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			await this.#liveCommandController.stop();
 			await this.#disposeSideRequests();
 			this.#focusController.dispose();
-
+			await this.settings.flush().catch(error => logger.warn("设置保存失败", { error: String(error) }));
 			// The memoized teardown shared with signals (registered in `init()`; before that, dispose directly).
 			if (this.#signalTeardown) await this.#signalTeardown(options?.reason);
 			else
