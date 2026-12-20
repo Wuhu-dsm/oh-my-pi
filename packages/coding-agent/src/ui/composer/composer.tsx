@@ -40,6 +40,7 @@ import {
 	effect,
 	untrack,
 } from "@oh-my-pi/pi-tui";
+import { accepts as acceptsInputBinding, inspectInput } from "@oh-my-pi/pi-tui/driver/ownership";
 import {
 	type EditorTerm,
 	type EditorTermRange,
@@ -94,6 +95,8 @@ import { MENTION_STYLES } from "../../autocomplete/mentions/style";
 import type { MentionItem, MentionPaletteView, MentionScopeId } from "../../autocomplete/mentions/types";
 import {
 	extractAtFilePrefix,
+	extractPathPrefix,
+	getMidPromptSlashArgument,
 	isDirectoryCompletionValue,
 	MODEL_MENTION_CONTEXT_RE,
 	SKILL_NAMESPACE,
@@ -305,6 +308,8 @@ export interface ComposerPredictions {
 	shown(): void;
 	/** The alternative at `rank` was inserted. */
 	accepted(rank: number): void;
+	/** The visible prediction was explicitly dismissed. */
+	rejected?(): void;
 }
 
 /**
@@ -344,6 +349,14 @@ function isMentionItem(item: unknown): item is MentionItem {
 function isScopeEntry(palette: MentionPaletteView): boolean {
 	return palette.trigger === "@" && palette.typed === "" && palette.scopes.length > 0;
 }
+
+function desktopRendering(): boolean {
+	return nativeRendering() && process.env.TERM_PROGRAM === "omp-bot";
+}
+
+type ComposerCompletion = Completion & {
+	readonly notice?: { kind: "empty" } | { kind: "error"; retry(): void };
+};
 
 export interface ComposerOptions {
 	readonly text?: string;
@@ -558,12 +571,13 @@ export class Composer {
 		| undefined;
 	readonly #predictions = signal<ComposerPredictions | undefined>(undefined);
 	readonly #words = signal<ComposerWordCompletion | undefined>(undefined);
+	readonly #dismissedWordAt = signal<{ revision: number; cursor: number } | undefined>(undefined);
 	/** The draft a prediction insert produced: equal to one of several, Tab lists them instead. */
 	#insertedPrediction: string | undefined;
 	/** The open popup lists predictions (accepting replaces the whole draft). */
 	#predictionPopup = false;
 
-	readonly #completion: Signal<Completion | null> = signal<Completion | null>(null);
+	readonly #completion = signal<ComposerCompletion | null>(null);
 	#completionRequest: AbortController | undefined;
 	#forceFiles = false;
 	/** Offset of the `@` scoped to Files, the scope without a token: that mention lists files until it ends. */
@@ -1614,9 +1628,11 @@ export class Composer {
 	readonly #shownWord = computed((): string | undefined => {
 		const source = this.#words();
 		if (!source || this.#completion() !== null || this.#shownPrediction() || this.#hasSelection()) return undefined;
-		source.revision();
 		const at = this.#wordQuery();
 		if (!at) return undefined;
+		const dismissed = this.#dismissedWordAt();
+		if (dismissed?.revision === this.#revision && dismissed.cursor === this.#cursor()) return undefined;
+		source.revision();
 		return untrack(() => source.getWordCompletion(at.lines, at.line, at.col)) ?? undefined;
 	});
 
@@ -1640,6 +1656,22 @@ export class Composer {
 		this.#insert(space ? `${word} ` : word);
 		if (space) this.#provisionalSpace = { revision: this.#revision, at: this.#cursor() };
 		return true;
+	}
+
+	#dismissGhost(value: string | undefined): void {
+		if (!desktopRendering() || !this.#desktopCompletionAllowed() || inspectInput().binding?.approval !== "") return;
+		const suffix = this.#ghost();
+		const cursor = this.#cursor();
+		if (!suffix || value !== JSON.stringify([this.#text(), cursor, suffix])) return;
+
+		if (this.#shownPrediction()?.suffix === suffix) {
+			this.#predictions.peek()?.rejected?.();
+		} else if (this.#shownWord() === suffix) {
+			const at = this.#wordQuery();
+			if (!at) return;
+			this.#dismissedWordAt.set({ revision: this.#revision, cursor });
+			this.#words.peek()?.wordCompletionFeedback(at.lines, at.line, at.col, suffix, false);
+		}
 	}
 
 	/**
@@ -2067,6 +2099,10 @@ export class Composer {
 
 	// ─── Completion ─────────────────────────────────────────────────────────
 
+	#desktopCompletionAllowed(): boolean {
+		return this.#nativeSendable() && !this.#options.held?.() && !this.#hasSelection();
+	}
+
 	#closeCompletion(): void {
 		this.#predictionPopup = false;
 		this.#replacing = undefined;
@@ -2084,24 +2120,36 @@ export class Composer {
 		const { lines, line, col, before } = at;
 		const revision = this.#revision;
 		const cursor = this.#cursor();
+		const desktop = desktopRendering();
+		const binding = desktop ? inspectInput().binding : undefined;
+		if (desktop && (binding?.approval !== "" || !this.#desktopCompletionAllowed())) return;
+		const stillAtQuery = () =>
+			provider === this.#autocomplete &&
+			revision === this.#revision &&
+			cursor === this.#cursor() &&
+			(!desktop || (acceptsInputBinding(binding) && this.#desktopCompletionAllowed()));
 		this.#completionRequest?.abort();
 		const controller = new AbortController();
 		this.#completionRequest = controller;
 		const { signal } = controller;
-		const current = () =>
-			this.#completionRequest === controller &&
-			!signal.aborted &&
-			revision === this.#revision &&
-			cursor === this.#cursor();
+		const current = () => this.#completionRequest === controller && !signal.aborted && stillAtQuery();
 		// Providers read the flattened draft, where a chip is only its label: a token reaching into
 		// one (the `#1` of `📷 #1`) is the chip's text, not the user's, and could never be replaced.
 		const inChip = (prefix: string) => this.#document.peek().overlapsAtom(cursor - prefix.length, cursor);
-		const show = (result: AutocompleteSuggestions | null) => {
+		const commandName = inSubmittedSlashContext(before, lines, line) && !before.trimStart().includes(" ");
+		const slashQuery = desktop && commandName ? before.trimStart() : undefined;
+		let publishedPrefix: string | undefined;
+		const show = (result: AutocompleteSuggestions | null, emptyPrefix?: string) => {
 			if (!current()) return;
 			if (!result?.items.length || inChip(result.prefix)) {
-				this.#completion.set(null);
+				this.#completion.set(
+					emptyPrefix && !inChip(emptyPrefix)
+						? { items: [], prefix: emptyPrefix, selected: 0, revision, notice: { kind: "empty" } }
+						: null,
+				);
 				return;
 			}
+			publishedPrefix = result.prefix;
 			const open = this.#completion.peek();
 			const selected = open?.prefix === result.prefix ? open.items[open.selected]?.value : undefined;
 			const kept = selected === undefined ? -1 : result.items.findIndex(item => item.value === selected);
@@ -2120,6 +2168,7 @@ export class Composer {
 				this.#completion.set(null);
 				return;
 			}
+			publishedPrefix = snapshot.prefix;
 			// A scope that lists nothing stays open while nothing is typed: Tab walks on from it. Drawn
 			// natively every mention stays open: its bar is where the query is typed, so it must not
 			// come and go with the matches.
@@ -2173,7 +2222,6 @@ export class Composer {
 		};
 
 		try {
-			const commandName = inSubmittedSlashContext(before, lines, line) && !before.trimStart().includes(" ");
 			// A second Tab on an @ token with no selectable row must be able to start
 			// the immediate directory listing even if a slow fuzzy walk is still running.
 			const regular =
@@ -2186,7 +2234,7 @@ export class Composer {
 					? provider.trySyncSlashCompletion?.(before)
 					: provider.trySyncMidPromptSlashCompletion?.(lines, line, col);
 				if (result) {
-					show(result);
+					show(result, slashQuery);
 					return;
 				}
 			}
@@ -2244,21 +2292,39 @@ export class Composer {
 				const result = await suggest();
 				if (!current()) return;
 				if (result?.items.length || !explicitTab || commandName || !provider.getForceFileSuggestions) {
-					show(result);
+					show(result, slashQuery);
 					return;
 				}
 			}
 			if (provider.shouldTriggerFileCompletion?.(lines, line, col) === false) {
-				show(null);
+				show(null, slashQuery);
 				return;
 			}
 			this.#forceFiles = true;
 			const files = provider.getForceFileSuggestions
 				? await provider.getForceFileSuggestions(lines, line, col, signal)
 				: await suggest();
-			show(files);
+			show(files, desktop && (explicitTab || force) ? (extractPathPrefix(before, true) ?? undefined) : undefined);
 		} catch (error) {
-			if (current()) {
+			if (!current()) return;
+			if (desktop) {
+				const prefix =
+					publishedPrefix ?? slashQuery ?? extractAtFilePrefix(before) ?? extractPathPrefix(before, true) ?? "";
+				this.#completion.set({
+					items: [],
+					prefix,
+					selected: 0,
+					revision,
+					notice: {
+						kind: "error",
+						retry: () => {
+							if (!stillAtQuery()) return;
+							this.#completion.set(null);
+							void this.#complete(explicitTab, at, force);
+						},
+					},
+				});
+			} else {
 				logger.debug("Autocomplete provider failed", { error: String(error) });
 				show(null);
 			}
@@ -2323,6 +2389,7 @@ export class Composer {
 		if (!provider) return;
 		const { lines, line, col, before } = this.#position();
 		const enter = via === "enter";
+		const desktop = desktopRendering();
 		const slash = inSubmittedSlashContext(before, lines, line);
 		const name =
 			slash &&
@@ -2344,11 +2411,14 @@ export class Composer {
 		}
 		if (item.inlineAction && (enter || item.inlineAction.accept === "pick")) {
 			const to = this.#cursor();
-			const from = to - open.prefix.length;
+			const insertOnly = desktop && !enter;
+			const argument = insertOnly ? getMidPromptSlashArgument(lines, line, before) : undefined;
+			const from = to - (argument?.argumentPrefix.length ?? open.prefix.length);
 			this.#closeCompletion();
 			if (!before.endsWith(open.prefix) || this.#document.peek().overlapsAtom(from, to)) return;
-			this.#change(from, to, "", from, "edit");
-			item.inlineAction.run();
+			const insert = insertOnly ? value : "";
+			this.#change(from, to, insert, from + insert.length, "edit");
+			if (!insertOnly) item.inlineAction.run();
 			return;
 		}
 		const run = enter && name && value !== SKILL_NAMESPACE && this.#cursor() === this.#text().length;
@@ -2358,7 +2428,21 @@ export class Composer {
 				? provider.applyMentionCompletion(lines, line, col, mentionItem, open.prefix, open.effortOverride)
 				: provider.applyCompletion(lines, line, col, item, open.prefix);
 		this.#closeCompletion();
-		const start = Math.max(this.#cursor() - col, open.mentionStart ?? this.#cursor() - open.prefix.length);
+		const cursor = this.#cursor();
+		const start = Math.max(cursor - col, open.mentionStart ?? cursor - open.prefix.length);
+		if (desktop && result.onApplied) {
+			const actionId = "actionId" in item ? item.actionId : undefined;
+			const movesCursor =
+				actionId === "cursor-line-start" ||
+				actionId === "cursor-line-end" ||
+				actionId === "cursor-message-start" ||
+				actionId === "cursor-message-end";
+			if (!movesCursor) {
+				if (!before.endsWith(open.prefix) || this.#document.peek().overlapsAtom(start, cursor)) return;
+				this.#change(start, cursor, value, start + value.length, "edit");
+				return;
+			}
+		}
 		if (!this.#applyCompletionResult(result, start, mentionItem?.secretAtom)) return;
 		const isDir = Boolean(mentionItem?.isDirectory) || isDirectoryCompletionValue(value);
 		const isNamespace = Boolean(mentionItem?.isNamespaceShortcut);
@@ -3321,23 +3405,55 @@ export class Composer {
 			const open = this.#completion();
 			if (!open) return null;
 
+			const notice = open.notice;
+			if (notice) {
+				const failed = notice.kind === "error";
+				return (
+					<picker
+						key="complete"
+						role="omp.mention-picker"
+						modal={false}
+						size="md"
+						density="snug"
+						layout="rows"
+						search="none"
+						preview="none"
+						anchor={{ caret: "line/input" }}
+						query={open.prefix}
+						items={[]}
+						selected={null}
+						state={failed ? "error" : undefined}
+						message={failed ? "查询补全失败" : undefined}
+						empty="没有匹配项"
+						actions={failed ? [{ id: "retry-completion", label: "重试" }] : undefined}
+						onAction={act => {
+							if (this.#completion.peek() !== open) return;
+							if (act === "close") this.#closeCompletion();
+							else if (act === "retry-completion" && notice.kind === "error") notice.retry();
+						}}
+					/>
+				);
+			}
+
 			if (open.mention) {
 				const palette = open.mention;
 				const mentionItems = open.items as readonly MentionItem[];
 				const selectedItem = mentionItems[open.selected];
 				const activeEffort = open.effortOverride ?? selectedItem?.modelEffort?.selected;
-				// Default model mentions inherit thinking (no `:level` suffix). Show the effort slider
-				// only when the user explicitly typed a `:level` suffix or stepped an override via Shift+←/→.
+				// Default model mentions inherit thinking (no `:level` suffix). The desktop ^ picker
+				// also exposes the available steps before the user types or chooses a level.
 				const typedEffortColon = open.prefix.startsWith("^")
 					? open.prefix.slice(1).includes(":")
 					: /^@(?:m|model|models):/i.test(open.prefix)
 						? open.prefix.slice(open.prefix.indexOf(":") + 1).includes(":")
 						: open.prefix.slice(1).includes(":");
-				const hasExplicitEffort =
+				const showEffort =
 					selectedItem?.modelEffort !== undefined &&
-					(typedEffortColon || (activeEffort !== undefined && activeEffort !== AUTO_THINKING));
+					(typedEffortColon ||
+						(activeEffort !== undefined && activeEffort !== AUTO_THINKING) ||
+						(desktopRendering() && open.prefix.startsWith("^") && selectedItem.modelEffort.supported.length > 0));
 				const level: TspPickerLevel | null =
-					hasExplicitEffort && selectedItem?.modelEffort
+					showEffort && selectedItem?.modelEffort
 						? {
 								label: "Thinking",
 								detail: selectedItem.modelEffort.provider,
@@ -3406,6 +3522,7 @@ export class Composer {
 						empty="No matching mentions"
 						term={mentionTerm}
 						onSelect={id => {
+							if (this.#completion.peek() !== open) return;
 							const idx = indexOfId(id);
 							if (idx === -1) return;
 							const target = mentionItems[idx]!;
@@ -3422,6 +3539,7 @@ export class Composer {
 							if (idx !== -1) this.#accept(open, "complete", idx);
 						}}
 						onAction={(act, event) => {
+							if (this.#completion.peek() !== open) return;
 							if (act === "close") {
 								this.#closeCompletion();
 								return;
@@ -3431,9 +3549,13 @@ export class Composer {
 								this.#clearMentionQuery(open);
 								return;
 							}
-							if (act === "level" && event.value !== undefined) {
-								const nextEffort = event.value as Effort | "auto";
-								this.#completion.set({ ...open, effortOverride: nextEffort, chosen: true });
+							if (act === "level") {
+								const nextEffort =
+									event.value === AUTO_THINKING
+										? AUTO_THINKING
+										: selectedItem?.modelEffort?.supported.find(step => step === event.value);
+								if (level && nextEffort !== undefined)
+									this.#completion.set({ ...open, effortOverride: nextEffort, chosen: true });
 								return;
 							}
 							// A click on a scope of the bar enters it; on the active one, leaves it.
@@ -3463,7 +3585,7 @@ export class Composer {
 					onRun={index => {
 						// Enter on that row, as if the keys had chosen it: a command runs. Rows left from
 						// before an edit run nothing (Enter would send the draft as typed).
-						if (open.revision !== this.#revision) return;
+						if (this.#completion.peek() !== open || open.revision !== this.#revision) return;
 						const chosen: Completion = { ...open, selected: index, chosen: true };
 						this.#completion.set(chosen);
 						this.#accept(chosen, "enter", index);
@@ -3535,6 +3657,8 @@ export class Composer {
 						if (!this.#options.dictating?.()) this.submit();
 					} else if (act === "composer.to.clear") {
 						this.clearAddress();
+					} else if (act === "dismiss-ghost") {
+						this.#dismissGhost(event.value);
 					} else if (!this.#actionHandlers.some(handler => handler(act, event.value))) {
 						logger.debug("Unhandled composer action", { action: act, key: event.key });
 					}

@@ -2113,6 +2113,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			choices: () => this.#eventController.composerPrediction.choices,
 			shown: () => this.#eventController.composerPrediction.shown(),
 			accepted: rank => this.#eventController.composerPrediction.accepted(rank),
+			rejected: () => this.#eventController.composerPrediction.rejected(),
 		});
 		// Reads the viewed session through the focus controller: after every controller exists.
 		this.#attachStatusLine();

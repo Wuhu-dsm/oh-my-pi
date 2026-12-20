@@ -82,6 +82,7 @@ export class ComposerPredictionController {
 	#abort: AbortController | undefined;
 	/** Reactive: the composer's ghost reads {@link choices}, so offering or retiring repaints it. */
 	readonly #prediction = signal<Prediction | undefined>(undefined);
+	readonly #rejectedTurns = new Set<string>();
 	#restoredBranch: { entryId: string; leafId: string | null; current: boolean } | undefined;
 
 	constructor(ctx: PredictionContext, options: { deadlineMs?: number; meterProvider?: MeterProvider } = {}) {
@@ -132,7 +133,8 @@ export class ComposerPredictionController {
 					entry.stopReason !== "stop" ||
 					entry.activeLeafId !== undefined ||
 					entry.completion?.offered === false ||
-					!entry.completion?.reply
+					!entry.completion?.reply ||
+					this.#rejectedTurns.has(`${session.sessionManager.getSessionId()}\0${entry.parentId}`)
 				) {
 					return;
 				}
@@ -212,6 +214,15 @@ export class ComposerPredictionController {
 			prediction.acceptDelayMs = performance.now() - prediction.shownAt;
 		}
 		prediction.rank = rank;
+	}
+
+	/** Retire the dismissed offer and do not revive it on a branch restore. */
+	rejected(): void {
+		const prediction = this.#prediction.peek();
+		if (!prediction || !this.#isCurrent(prediction.source)) return;
+		const { sessionId, leafId } = prediction.source;
+		this.#rejectedTurns.add(`${sessionId}\0${leafId}`);
+		this.cancel();
 	}
 
 	/** Abort an in-flight prediction and retire the shown one. */

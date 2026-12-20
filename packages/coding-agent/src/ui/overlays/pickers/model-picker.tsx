@@ -170,6 +170,7 @@ function* untilAborted(work: SlicedWork, signal: AbortSignal | undefined): Slice
 
 export function ModelPicker(props: ModelPickerProps): JSXNode {
 	const { source, registry, callbacks } = props;
+	const desktop = process.env.TERM_PROGRAM === "omp-bot";
 	const options = props.options ?? {};
 	const quickRoleKey = `@`;
 	const cycleKey = formatKeyHint("ctrl+p");
@@ -332,6 +333,25 @@ export function ModelPicker(props: ModelPickerProps): JSXNode {
 		if (step !== undefined) thinking.set(step);
 	};
 
+	const confirmLevel = (value: string | undefined): void => {
+		if (!desktop || mode() !== "session" || value === undefined) return;
+		let target: unknown;
+		try {
+			target = JSON.parse(value);
+		} catch {
+			return;
+		}
+		if (!Array.isArray(target) || target.length !== 2) return;
+		const [selector, step] = target;
+		if (typeof selector !== "string" || typeof step !== "string") return;
+		const selected = browser.selected();
+		if (!selected || selected.selector !== selector) return;
+		const shown = slider();
+		if (!shown || shown.disabled) return;
+		const thinkingLevel = shown.steps.find(level => level === step);
+		if (thinkingLevel !== undefined) callbacks.onPick(selected.model, selected.selector, { thinkingLevel });
+	};
+
 	const toggleTaskMode = (): void => {
 		batch(() => {
 			taskMode.set(!taskMode.peek());
@@ -351,14 +371,16 @@ export function ModelPicker(props: ModelPickerProps): JSXNode {
 			callbacks.onPickTask?.(item.model, item.selector);
 			return;
 		}
-		const thinkingLevel = pendingThinking(item.model);
+		const thinkingLevel = desktop ? undefined : pendingThinking(item.model);
 		callbacks.onPick(item.model, item.selector, thinkingLevel === undefined ? {} : { thinkingLevel });
 	};
 	browser.onCancel = () => {
-		const selected = browser.selected();
-		const kept =
-			selected && selected.selector === options.currentSelector ? pendingThinking(selected.model) : undefined;
-		if (kept !== undefined) callbacks.onKeepThinking?.(kept);
+		if (!desktop) {
+			const selected = browser.selected();
+			const kept =
+				selected && selected.selector === options.currentSelector ? pendingThinking(selected.model) : undefined;
+			if (kept !== undefined) callbacks.onKeepThinking?.(kept);
+		}
 		callbacks.onCancel();
 	};
 	browser.onQueryChange = query => syncItems(query);
@@ -401,7 +423,7 @@ export function ModelPicker(props: ModelPickerProps): JSXNode {
 		}
 		// ←/→ step the slider; the query keeps ⌥←/→ and ⌃←/→ for its caret.
 		if (options.thinkingLevelFor && mode() === "session" && (key.id === "left" || key.id === "right")) {
-			stepThinking(key.id === "left" ? -1 : 1);
+			if (!desktop) stepThinking(key.id === "left" ? -1 : 1);
 			return true;
 		}
 		browser.handleKey(key);
@@ -557,7 +579,10 @@ export function ModelPicker(props: ModelPickerProps): JSXNode {
 						if (event.value !== undefined) setScope(event.value);
 						return;
 					case "level":
-						setThinking(event.value);
+						if (!desktop) setThinking(event.value);
+						return;
+					case "confirm-level":
+						confirmLevel(event.value);
 						return;
 				}
 			}}
