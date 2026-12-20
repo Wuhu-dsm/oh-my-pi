@@ -833,7 +833,17 @@ async function runInteractiveMode(
 		);
 
 		if (setupWizard && playStartupSplash) await setupWizard.runStartupSplash(mode);
-		if (setupWizard && setupScenes.length > 0) await setupWizard.runSetupWizard(mode, setupScenes);
+		if (setupWizard && setupScenes.length > 0) {
+			await setupWizard.runSetupWizard(mode, setupScenes);
+			// 原生回调 flush 后只读复核。只导出这一项到临时根，不复制账号、会话或完成标记。
+			if (bundledDesktop && cfgUpdateAuto.isConfigured(settings)) {
+				const saved = await Settings.loadReadOnly();
+				if (cfgUpdateAuto.isConfigured(saved)) {
+					const preference = { update: { auto: cfgUpdateAuto.get(saved) } };
+					await Bun.write(path.join(getAgentDir(), "setup-update.json"), JSON.stringify(preference));
+				}
+			}
+		}
 		const checkedVersionPromise = versionCheckPromise.catch(() => undefined);
 		await logger.time("InteractiveMode.renderInitialMessages", () =>
 			mode.renderInitialMessages({ preserveExistingChat: true }),
@@ -1941,6 +1951,13 @@ export async function runRootCommand(
 		if (parsedArgs.noJudge) cfgNoJudge.override(settingsInstance, true);
 		if (parsedArgs.noSpotlight) cfgNoSpotlight.override(settingsInstance, true);
 		if (parsedArgs.offline) cfgOffline.override(settingsInstance, true);
+		if (bundledDesktop) {
+			const enabled = process.env.OMP_BOT_UPDATE_AUTO;
+			delete process.env.OMP_BOT_UPDATE_AUTO;
+			if ((enabled === "true" || enabled === "false") && !cfgUpdateAuto.isConfigured(settingsInstance)) {
+				cfgUpdateAuto.override(settingsInstance, enabled === "true");
+			}
+		}
 		if (isRpcMode(parsedArgs.mode)) applyProtocolDefaults("rpc", settingsInstance);
 		else if (parsedArgs.mode === "acp") applyProtocolDefaults("acp", settingsInstance);
 

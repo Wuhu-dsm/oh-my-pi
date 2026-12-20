@@ -92,10 +92,21 @@ export function receiveBound(event: InputEvent, deliver: (input: InputEvent) => 
 		if (event.verb === "e" && typeof body === "object" && body && "ev" in body && body.ev === "ack") {
 			return deliver(event);
 		}
-		if (wizard && event.verb === "setup" && event.params.wizard === wizard &&
-			(body === "\r" || body === "\x1b")) {
-			const [key] = decodeInput(body);
-			if (key?.type === "key") return deliver(key);
+		if (wizard && event.params.wizard === wizard && Object.keys(event.params).length === 1) {
+			if (event.verb === "setup" && (body === "\x1b" || (body === "\r" && process.env.TERM_PROGRAM !== "omp-bot"))) {
+				const [key] = decodeInput(body);
+				if (key?.type === "key") return deliver(key);
+			}
+			// 桌面只激活原生更新列表中的直接子项。表面与挂载仍由 NativeBackend 核验。
+			const list = "main/0/scene/body:auto-update/0/1/list";
+			if (process.env.TERM_PROGRAM === "omp-bot" && event.verb === "e" && body && typeof body === "object" &&
+				Object.keys(body).length === 4 && "ev" in body && body.ev === "activate" &&
+				"sf" in body && typeof body.sf === "string" && /^s:[1-9]\d*$/.test(body.sf) &&
+				"id" in body && body.id === list && "item" in body &&
+				(body.item === list + "/auto" || body.item === list + "/notify")) {
+				wizard = undefined;
+				return deliver(event);
+			}
 		}
 		if (accepts(event.params)) {
 			if (event.verb === "e") return deliver(event);
