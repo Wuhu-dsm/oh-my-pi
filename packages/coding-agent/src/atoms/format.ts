@@ -38,6 +38,20 @@ export function chipColor(kind: Media["type"] | "paste", n: number): string {
 	return PALETTE[(((n + offset) % PALETTE.length) + PALETTE.length) % PALETTE.length]!;
 }
 
+// Rune uses system fonts, not the terminal's private-use icon font.
+export const desktopSymbol: AtomSymbols = key => {
+	switch (key) {
+		case "mention.model": return "^";
+		case "icon.extensionSkill": return "技能";
+		case "chip.image": return "图片";
+		case "chip.video": return "视频";
+		case "chip.audio": return "音频";
+		case "chip.paste": return "粘贴";
+		case "chip.secret": return "密钥";
+		default: return "@";
+	}
+};
+
 function themeSymbols(): AtomSymbols {
 	const symbols = currentTheme().symbols;
 	return key => symbols.symbol(key);

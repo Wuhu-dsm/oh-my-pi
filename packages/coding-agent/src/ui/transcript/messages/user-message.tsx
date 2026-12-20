@@ -17,10 +17,11 @@
  * Terminal look: `omp.user` (`src/ui/styles/messages/user.ts`).
  */
 import type { ImageContent } from "@oh-my-pi/pi-ai";
-import { For, type JSXNode, nativeSupports, type Reactive, read, Show } from "@oh-my-pi/pi-tui";
+import { For, type JSXNode, nativeRendering, nativeSupports, type Reactive, read, Show } from "@oh-my-pi/pi-tui";
 import { formatBytes } from "@oh-my-pi/pi-utils";
 import type { RichTextAtom, RichTextPart, TspSpan } from "@oh-my-pi/pi-wire";
 import {
+	desktopSymbol,
 	expandUnwrappedPastes,
 	type RichTextTermChip,
 	richTextToMarkdownView,
@@ -178,7 +179,8 @@ export function SyntheticMessage(props: {
 		>
 			<Show when={expanded}>
 				{() => {
-					const display = richTextToMarkdownView(richText);
+					const symbols = nativeRendering() && process.env.TERM_PROGRAM === "omp-bot" ? desktopSymbol : undefined;
+					const display = richTextToMarkdownView(richText, { symbols });
 					return (
 						<md text={display.text} marks={display.marks} term={{ synthetic: true, chips: display.termChips }} />
 					);
@@ -212,6 +214,7 @@ export function keywordMarks(
 
 /** A user prompt bubble. */
 export function UserMessage(props: { model: UserMessageModel }): JSXNode {
+	const symbols = nativeRendering() && process.env.TERM_PROGRAM === "omp-bot" ? desktopSymbol : undefined;
 	const { model } = props;
 	const synthetic = model.synthetic === true;
 	const richText = expandUnwrappedPastes(attachmentLinks(model.richText, model.imageLinks));
@@ -235,12 +238,12 @@ export function UserMessage(props: { model: UserMessageModel }): JSXNode {
 			sourcePath:
 				atom.type === "image" || atom.type === "video" ? (atom.link ?? model.imageLinks?.[atom.n - 1]) : undefined,
 		});
-	const display = richTextToMarkdownView(richText, { hovercard });
+	const display = richTextToMarkdownView(richText, { symbols, hovercard });
 	const keywords = (): readonly GlowingKeyword[] => (synthetic ? [] : (read(model.magicKeywords) ?? []));
 	const marks = (): readonly TspSpan[] | undefined =>
 		keywordMarks(
 			display,
-			fleetStatus ? richTextToMarkdownView(richText, { fleetStatus, hovercard }).marks : display.marks,
+			fleetStatus ? richTextToMarkdownView(richText, { symbols, fleetStatus, hovercard }).marks : display.marks,
 			keywords(),
 		);
 	const actions = (): boolean => !synthetic && read(model.actions) === true;

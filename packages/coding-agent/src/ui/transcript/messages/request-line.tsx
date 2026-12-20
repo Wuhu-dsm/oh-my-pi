@@ -92,10 +92,9 @@ function ticking(ms: number): string {
 }
 
 /** `retry 3/10`: the retry's number, out of the retries the provider allows when it bounds them. */
-function retryCount(retry: ProviderRetry): string {
-	return retry.maxAttempts !== undefined
-		? `retry ${retry.attempt}/${retry.maxAttempts - 1}`
-		: `retry ${retry.attempt}`;
+function retryCount(retry: ProviderRetry, desktop = false): string {
+	const count = retry.maxAttempts !== undefined ? `${retry.attempt}/${retry.maxAttempts - 1}` : String(retry.attempt);
+	return desktop ? `重试 ${count}` : `retry ${count}`;
 }
 
 /** What failed: the HTTP status, else the failure text. */
@@ -117,76 +116,90 @@ function phaseTone(phase: RequestPhase): "muted" | "warning" {
 }
 
 /** The collapsed line after its spinner: the phase. */
-function headRow(trace: RequestTrace, phase: RequestPhase): RequestRow {
+function headRow(trace: RequestTrace, phase: RequestPhase, desktop = false): RequestRow {
 	let text: string;
 	switch (phase.kind) {
 		case "ended":
-			text = `ended ${ticking(phase.agoMs)} ago`;
+			text = desktop ? `${ticking(phase.agoMs)} 前已结束` : `ended ${ticking(phase.agoMs)} ago`;
 			break;
 		case "restarting":
-			text = "aborting to retry…";
+			text = desktop ? "正在停止本次请求，准备重试…" : "aborting to retry…";
 			break;
 		case "retrying":
-			text = `${retryCause(phase.retry)} · ${retryCount(phase.retry)} in ${ticking(phase.remainingMs)}`;
+			text = desktop
+				? `${retryCause(phase.retry)} · ${ticking(phase.remainingMs)} 后${retryCount(phase.retry, true)}`
+				: `${retryCause(phase.retry)} · ${retryCount(phase.retry)} in ${ticking(phase.remainingMs)}`;
 			break;
 		case "sent":
-			text = `${phase.attempt > 1 ? `attempt ${phase.attempt} · ` : ""}waiting for a response ${ticking(phase.sinceMs)}`;
+			text = desktop
+				? `${phase.attempt > 1 ? `第 ${phase.attempt} 次尝试 · ` : ""}已等待响应 ${ticking(phase.sinceMs)}`
+				: `${phase.attempt > 1 ? `attempt ${phase.attempt} · ` : ""}waiting for a response ${ticking(phase.sinceMs)}`;
 			break;
 		case "waiting":
-			text = `${phase.status} · waiting for the first event ${ticking(phase.sinceMs)}`;
+			text = desktop
+				? `${phase.status} · 已等待首个事件 ${ticking(phase.sinceMs)}`
+				: `${phase.status} · waiting for the first event ${ticking(phase.sinceMs)}`;
 			break;
 		case "receiving":
-			text = `receiving · ${formatNumber(trace.frames)} ${trace.frames === 1 ? "event" : "events"}`;
+			text = desktop
+				? `接收中 · ${formatNumber(trace.frames)} 个事件`
+				: `receiving · ${formatNumber(trace.frames)} ${trace.frames === 1 ? "event" : "events"}`;
 			break;
 		case "silent":
-			text = `no data ${ticking(phase.silenceMs)}${phase.pingAgoMs !== undefined ? ` · ping ${ticking(phase.pingAgoMs)} ago` : ""}`;
+			text = desktop
+				? `已 ${ticking(phase.silenceMs)} 未收到数据${phase.pingAgoMs !== undefined ? ` · 上次心跳在 ${ticking(phase.pingAgoMs)} 前` : ""}`
+				: `no data ${ticking(phase.silenceMs)}${phase.pingAgoMs !== undefined ? ` · ping ${ticking(phase.pingAgoMs)} ago` : ""}`;
 			break;
 	}
 	return [{ t: text, s: phaseTone(phase) }];
 }
 
 /** The expanded rows: provider, model and endpoint, request id, timeline, event rate, counters, retries. */
-function detailRows(trace: RequestTrace, now: number): RequestRow[] {
+function detailRows(trace: RequestTrace, now: number, desktop = false): RequestRow[] {
 	const rows: RequestRow[] = [];
 	const response = trace.response;
 	const endpoint = [trace.provider, trace.model];
 	if (trace.host) endpoint.push(trace.host);
 	if (response) endpoint.push(response.transport === "websocket" ? "WebSocket" : "HTTP");
-	endpoint.push(`attempt ${trace.retries.length + 1}`);
+	endpoint.push(desktop ? `第 ${trace.retries.length + 1} 次尝试` : `attempt ${trace.retries.length + 1}`);
 	rows.push([{ t: endpoint.join(" · "), s: "muted" }]);
-	if (response?.requestId) rows.push([{ t: `request ${response.requestId}`, s: "muted" }]);
+	if (response?.requestId) rows.push([{ t: `${desktop ? "请求" : "request"} ${response.requestId}`, s: "muted" }]);
 	const ended = trace.endedAt;
+	const elapsed = ticking(now - trace.startedAt);
 	const timeline = [
 		ended === undefined
-			? `sent ${ticking(now - trace.startedAt)} ago`
-			: `took ${formatDuration(ended - trace.startedAt)}`,
+			? desktop ? `${elapsed} 前发出` : `sent ${elapsed} ago`
+			: `${desktop ? "耗时" : "took"} ${formatDuration(ended - trace.startedAt)}`,
 	];
-	if (response) timeline.push(`headers +${formatDuration(response.at - trace.attemptStartedAt)} (${response.status})`);
+	if (response) timeline.push(`${desktop ? "响应头" : "headers"} +${formatDuration(response.at - trace.attemptStartedAt)} (${response.status})`);
 	const first = trace.firstFrameAt;
 	if (first !== undefined) {
-		timeline.push(`first event +${formatDuration(first - (response?.at ?? trace.attemptStartedAt))}`);
+		timeline.push(`${desktop ? "首个事件" : "first event"} +${formatDuration(first - (response?.at ?? trace.attemptStartedAt))}`);
 	}
 	const last = trace.lastFrameAt;
-	if (last !== undefined && ended === undefined) timeline.push(`last event ${ticking(now - last)} ago`);
+	if (last !== undefined && ended === undefined) {
+		const ago = ticking(now - last);
+		timeline.push(desktop ? `上次事件在 ${ago} 前` : `last event ${ago} ago`);
+	}
 	rows.push([{ t: timeline.join(" · "), s: "muted" }]);
 	if (trace.frames > 0) {
 		rows.push([
-			{ t: "events/s ", s: "dim" },
+			{ t: desktop ? "事件/秒 " : "events/s ", s: "dim" },
 			{ t: sparkline(trace.rate(RATE_SECONDS, now)), s: "accent" },
 		]);
 	}
 	const counts = [
-		`${formatNumber(trace.frames)} ${trace.frames === 1 ? "event" : "events"}`,
+		`${formatNumber(trace.frames)} ${desktop ? "个事件" : trace.frames === 1 ? "event" : "events"}`,
 		formatBytes(trace.chars),
-		`${formatNumber(trace.pings)} ${trace.pings === 1 ? "ping" : "pings"}`,
+		`${formatNumber(trace.pings)} ${desktop ? "次心跳" : trace.pings === 1 ? "ping" : "pings"}`,
 	];
-	if (trace.lastEvent) counts.push(`last ${trace.lastEvent}`);
+	if (trace.lastEvent) counts.push(`${desktop ? "最近" : "last"} ${trace.lastEvent}`);
 	rows.push([{ t: counts.join(" · "), s: "muted" }]);
 	for (const retry of trace.retries) {
 		const reason = retry.reason && retry.status !== undefined ? ` ${retry.reason}` : "";
 		rows.push([
 			{
-				t: `${retryCount(retry)} · ${retryCause(retry)}${reason} · waited ${formatDuration(retry.delayMs)}`,
+				t: `${retryCount(retry, desktop)} · ${retryCause(retry)}${reason} · ${desktop ? "已等待" : "waited"} ${formatDuration(retry.delayMs)}`,
 				s: "warning",
 			},
 		]);
@@ -260,7 +273,8 @@ export function RequestLine(props: {
 		const now = Date.now();
 		let phase = requestPhase(trace, now);
 		const delay = props.delayMs() ?? DEFAULT_DELAY_MS;
-		if (nativeRendering() && process.env.TERM_PROGRAM === "omp-bot") {
+		const desktop = nativeRendering() && process.env.TERM_PROGRAM === "omp-bot";
+		if (desktop) {
 			// Headers, retry and data frames each start a fresh no-progress interval.
 			// Pings show the transport is alive, but do not advance the reply.
 			const since = Math.max(
@@ -284,8 +298,8 @@ export function RequestLine(props: {
 			if (props.content() && !stalled) return undefined;
 		}
 		return {
-			head: headRow(trace, phase),
-			details: detailRows(trace, now),
+			head: headRow(trace, phase, desktop),
+			details: detailRows(trace, now, desktop),
 			warn: phaseTone(phase) === "warning",
 		};
 	});

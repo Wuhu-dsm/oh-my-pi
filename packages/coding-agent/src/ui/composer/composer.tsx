@@ -78,6 +78,7 @@ import {
 	type AtomSymbols,
 	compactAudioAtoms,
 	compactImageAtoms,
+	desktopSymbol,
 	formatAtomChip,
 	legacyTextToRichText,
 	richTextToLlmText,
@@ -353,20 +354,6 @@ function isScopeEntry(palette: MentionPaletteView): boolean {
 function desktopRendering(): boolean {
 	return nativeRendering() && process.env.TERM_PROGRAM === "omp-bot";
 }
-
-// Rune uses system fonts, not the terminal's private-use icon font.
-const desktopSymbol: AtomSymbols = key => {
-	switch (key) {
-		case "mention.model": return "^";
-		case "icon.extensionSkill": return "技能";
-		case "chip.image": return "图片";
-		case "chip.video": return "视频";
-		case "chip.audio": return "音频";
-		case "chip.paste": return "粘贴";
-		case "chip.secret": return "密钥";
-		default: return "@";
-	}
-};
 
 type ComposerCompletion = Completion & {
 	readonly notice?: { kind: "empty" } | { kind: "error"; retry(): void };
