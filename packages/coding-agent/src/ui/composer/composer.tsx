@@ -354,6 +354,20 @@ function desktopRendering(): boolean {
 	return nativeRendering() && process.env.TERM_PROGRAM === "omp-bot";
 }
 
+// Rune uses system fonts, not the terminal's private-use icon font.
+const desktopSymbol: AtomSymbols = key => {
+	switch (key) {
+		case "mention.model": return "^";
+		case "icon.extensionSkill": return "技能";
+		case "chip.image": return "图片";
+		case "chip.video": return "视频";
+		case "chip.audio": return "音频";
+		case "chip.paste": return "粘贴";
+		case "chip.secret": return "密钥";
+		default: return "@";
+	}
+};
+
 type ComposerCompletion = Completion & {
 	readonly notice?: { kind: "empty" } | { kind: "error"; retry(): void };
 };
@@ -501,6 +515,7 @@ export class Composer {
 
 	/** Newest first. */
 	readonly #entries: HistoryEntry[] = [];
+	readonly #historyVersion = signal(0);
 	#historyIndex = -1;
 	#historyDraft: StashedDraft | null = null;
 	/** Vim's `k`/`j` are stepping through history, at this entry (kept across edits to it, unlike {@link #historyIndex}). */
@@ -616,7 +631,7 @@ export class Composer {
 		const text = options.text ?? "";
 		this.#document = signal(new AtomDocument(text));
 		this.#text = computed(() => this.#document().text);
-		this.#symbols = options.symbol;
+		this.#symbols = desktopRendering() ? desktopSymbol : options.symbol;
 		this.#cursor = signal(text.length);
 		this.#shape = signal(options.shape ?? "box");
 		this.#paddingX = signal(options.paddingX);
@@ -746,8 +761,8 @@ export class Composer {
 
 	/** Redraw atom labels with the new symbol preset, without changing any of their payloads. */
 	relabel(symbols = this.#symbols): void {
-		this.#symbols = symbols;
-		const { document, offset } = this.#document.peek().relabel(symbols);
+		this.#symbols = desktopRendering() ? desktopSymbol : symbols;
+		const { document, offset } = this.#document.peek().relabel(this.#symbols);
 		const selection = this.field.fieldSelection!;
 		batch(() => {
 			if (selection.anchor !== null) selection.anchor = offset(selection.anchor);
@@ -1857,6 +1872,7 @@ export class Composer {
 		this.#entries.push(...entries.slice(0, HISTORY_LIMIT).map(text => ({ text })));
 		this.#historyIndex = -1;
 		this.#persistHistory = persist;
+		this.#historyVersion.set(this.#historyVersion.peek() + 1);
 	}
 
 	/**
@@ -1889,6 +1905,18 @@ export class Composer {
 	#remember(entry: HistoryEntry): void {
 		this.#entries.unshift(entry);
 		if (this.#entries.length > HISTORY_LIMIT) this.#entries.pop();
+		this.#historyVersion.set(this.#historyVersion.peek() + 1);
+	}
+
+	#historyMenu(): string[] {
+		this.#historyVersion();
+		const draft = this.#document();
+		const menu: string[] = [];
+		if ((this.#historyIndex >= 0 || !draft.text) && this.#historyIndex + 1 < this.#entries.length) {
+			menu.push("history-previous");
+		}
+		if (this.#historyIndex >= 0) menu.push("history-next");
+		return menu;
 	}
 
 	#draftState(): DraftState {
@@ -2583,6 +2611,11 @@ export class Composer {
 		this.#jump = undefined;
 		const text = this.#text();
 		if (event.len !== text.length) return false;
+		// Rune sends the full buffer. Editing outside an atom must preserve its payload.
+		if (desktopRendering() && event.from === 0 && event.to === text.length && this.#document.peek().atoms.length) {
+			const delta = projectionEdit(text, event.text, this.#cursor(), event.cursor);
+			event = { ...event, from: delta.from, to: delta.to, text: delta.insert };
+		}
 		if (event.from === event.to && event.text === "") {
 			const before = { text, cursor: this.#cursor() };
 			if (event.cursor !== before.cursor) this.#closeCompletion();
@@ -3644,6 +3677,7 @@ export class Composer {
 			// Keyed: a dialog or an approval drawn before it in the dock leaves its wire id (Tern's element) as it is.
 			<col
 				key="composer"
+				actions={() => desktopRendering() ? { menu: this.#historyMenu() } : undefined}
 				role={() => {
 					const kind = shell()?.kind;
 					if (kind) return `omp.editor.${kind === "btw" ? "btw-ask" : kind}`;
@@ -3657,6 +3691,12 @@ export class Composer {
 						if (!this.#options.dictating?.()) this.submit();
 					} else if (act === "composer.to.clear") {
 						this.clearAddress();
+					} else if (act === "history-previous" || act === "history-next") {
+						if (!desktopRendering() || !this.#desktopCompletionAllowed() || inspectInput().binding?.approval !== "") return;
+						if (this.#completion.peek() || !this.#historyMenu().includes(act)) return;
+						if (event.value !== JSON.stringify([this.#text(), this.#cursor()])) return;
+						const older = act === "history-previous";
+						this.#recall(this.#historyIndex + (older ? 1 : -1), older ? "up" : "down");
 					} else if (act === "dismiss-ghost") {
 						this.#dismissGhost(event.value);
 					} else if (!this.#actionHandlers.some(handler => handler(act, event.value))) {
