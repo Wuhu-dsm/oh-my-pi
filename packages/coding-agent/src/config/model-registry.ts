@@ -701,6 +701,7 @@ export class ModelRegistry {
 	#cacheDbPath?: string;
 	#suppressedSelectors: Map<string, number> = new Map();
 	#backgroundRefresh?: Promise<void>;
+	readonly #offlineOnly: boolean;
 	/** When the last catalog refresh that may reach the network started; undefined until one runs. */
 	#lastOnlineRefreshAt?: number;
 	#discoveryRetry?: Promise<void>;
@@ -983,6 +984,8 @@ export class ModelRegistry {
 			 * must never apply client-side credential or routing overrides.
 			 */
 			ignoreLocalModelConfig?: boolean;
+			/** Limit discovery to the bundled models, local configuration and cache, even on cold start. */
+			offlineOnly?: boolean;
 			/** Settings source for availability and context-window policies. */
 			settings?: Settings;
 			/** Model discovery cache database. Defaults beside an explicit models config. */
@@ -1002,6 +1005,7 @@ export class ModelRegistry {
 		},
 	) {
 		this.#ignoreLocalModelConfig = options?.ignoreLocalModelConfig ?? false;
+		this.#offlineOnly = options?.offlineOnly ?? false;
 		this.#owner = options?.owner;
 		this.#mirrorInputs = {
 			modelsPath,
@@ -1246,6 +1250,7 @@ export class ModelRegistry {
 		options?: ModelRegistryRefreshOptions,
 	): Promise<void> {
 		if (this.#owner) return this.#owner.refresh(strategy, options);
+		if (this.#offlineOnly) strategy = "offline";
 		// Credential minting is opt-in. `strategy: "online"` only means "hit the
 		// network for catalogs" — the unscoped model hub opens with that strategy
 		// as a background reconcile, and must not spawn `!command` helpers.
@@ -3287,7 +3292,12 @@ export class ModelRegistry {
 		forceLocalProbe = false,
 	): Promise<void> {
 		try {
-			await this.#runRuntimeDiscoveries(strategy, providerFilter, credentialScoped, forceLocalProbe);
+			await this.#runRuntimeDiscoveries(
+				this.#offlineOnly ? "offline" : strategy,
+				providerFilter,
+				credentialScoped,
+				forceLocalProbe,
+			);
 		} finally {
 			// Mirrors follow every discovery-layer change the pass made, including failure states.
 			this.#scheduleMirrorFlush();

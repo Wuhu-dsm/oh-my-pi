@@ -6,6 +6,7 @@ import type { ThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
 import type { AudioContent, ImageContent, Model } from "@oh-my-pi/pi-ai";
 import { getModelPricingStatus, modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { ModelKind } from "@oh-my-pi/pi-catalog/types";
+import { CODEX_CLIENT_VERSION } from "@oh-my-pi/pi-catalog/wire/codex";
 import { ensureSqliteLockShim, errorMessage, hasFsCode, isEnoent, isEnotdir } from "@oh-my-pi/pi-utils";
 import { attach as attachDesktop } from "./rpc";
 import { bindAgentMesh } from "./irc/mesh";
@@ -313,6 +314,10 @@ function unknownErrorMessage(error: unknown): string {
 function isRpcMode(mode: Args["mode"]): mode is "rpc" | "rpc-ui" {
 	return mode === "rpc" || mode === "rpc-ui";
 }
+
+// 锁定包不自行查版、升级或探测外部模型。私有 RPC 标识在完成连接时会被移除。
+const bundledDesktop = process.env.TERM_PROGRAM === "omp-bot" && !!process.env.M0_RPC_FD;
+if (bundledDesktop) process.env.PI_AI_CODEX_CLIENT_VERSION = CODEX_CLIENT_VERSION;
 
 async function checkForNewVersion(currentVersion: string): Promise<string | undefined> {
 	if (!cfgStartupCheckUpdate.get(settings) && !cfgUpdateAuto.get(settings)) {
@@ -836,7 +841,7 @@ async function runInteractiveMode(
 		const notifyNewVersion = (newVersion: string): void => {
 			if (cfgStartupCheckUpdate.get(settings)) mode.showNewVersionNotification(newVersion);
 		};
-		if (cfgUpdateAuto.get(settings)) {
+		if (!bundledDesktop && cfgUpdateAuto.get(settings)) {
 			const { runAutoUpdate } = require("./cli/auto-update") as typeof AutoUpdate;
 			void runAutoUpdate(checkedVersionPromise, {
 				show: update => mode.showVersionUpdate(update),
@@ -1941,7 +1946,7 @@ export async function runRootCommand(
 
 		const modelRegistry = logger.time(
 			"modelRegistry:init",
-			() => new ModelRegistry(authStorage, undefined, { settings: settingsInstance }),
+			() => new ModelRegistry(authStorage, undefined, { settings: settingsInstance, offlineOnly: bundledDesktop }),
 		);
 		createAuthStorageSettingsSync(settingsInstance, authStorage, modelRegistry);
 		if (parsedArgs.noPty || parsedArgs.mode === "rpc-ui") Bun.env.PI_NO_PTY = "1";
@@ -2247,7 +2252,7 @@ export async function runRootCommand(
 		};
 		let sessionOptions = await buildStartupSessionOptions(sessionManager);
 		const marketplaceAutoUpdateOptions: MarketplaceAutoUpdateOptions = {
-			autoUpdate: cfgMarketplaceAutoUpdate.get(settingsInstance),
+			autoUpdate: bundledDesktop ? "off" : cfgMarketplaceAutoUpdate.get(settingsInstance),
 			resolveActiveProjectRegistryPath,
 			clearPluginRootsCache: clearPluginRootsAndCaches,
 		};
@@ -2695,7 +2700,9 @@ export async function runRootCommand(
 				input: rpcInput,
 			});
 		} else if (isInteractive) {
-			const versionCheckPromise = checkForNewVersion(VERSION).catch(() => undefined);
+			const versionCheckPromise = bundledDesktop
+				? Promise.resolve(undefined)
+				: checkForNewVersion(VERSION).catch(() => undefined);
 			// Routed through the TUI: the startup capture owns the terminal, and the first paint would wipe stdout.
 			notifs.push(
 				buildModelScopeNotification(
