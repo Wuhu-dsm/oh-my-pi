@@ -1,3 +1,4 @@
+import { nativeRendering } from "@oh-my-pi/pi-tui/host";
 import { replaceTabs } from "@oh-my-pi/pi-tui/text/width";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import {
@@ -53,6 +54,7 @@ export const desktopSymbol: AtomSymbols = key => {
 };
 
 function themeSymbols(): AtomSymbols {
+	if (nativeRendering() && process.env.TERM_PROGRAM === "omp-bot") return desktopSymbol;
 	const symbols = currentTheme().symbols;
 	return key => symbols.symbol(key);
 }

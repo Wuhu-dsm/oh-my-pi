@@ -496,7 +496,7 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 				termChips: shown?.termChips,
 				live: thinkingLive,
 				stream: streaming,
-				collapsed: toggles.get(first) ?? (desktop && hide ? true : !thinkingLive && !expand),
+				collapsed: toggles.get(first) ?? (desktop ? hide || !expand : !thinkingLive && !expand),
 				tokens,
 				start,
 				took: thinkingLive ? undefined : took,

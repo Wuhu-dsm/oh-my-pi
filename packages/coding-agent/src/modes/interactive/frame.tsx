@@ -323,11 +323,12 @@ export class AppFrame {
 		});
 		// Tern draws omp's icons with its own Nerd Font: a native surface uses those symbols whatever the
 		// setting (startup re-applying it must not undo that), and a fallback to rows hands the setting back.
+		// omp-bot (Rune) uses system fonts without a bundled Nerd Font, so keep the user/theme preset.
 		if (this.#followsNative) return;
 		this.#followsNative = true;
 		createRoot(() =>
 			effect(() => {
-				const preset = this.shell.native() ? "nerd" : undefined;
+				const preset = this.shell.native() && process.env.TERM_PROGRAM !== "omp-bot" ? "nerd" : undefined;
 				untrack(() => void setTerminalSymbolPreset(preset));
 			}),
 		);
