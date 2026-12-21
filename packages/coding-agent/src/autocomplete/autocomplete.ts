@@ -141,6 +141,10 @@ export interface AutocompleteItem {
 	 * user moved the selection onto it.
 	 */
 	descriptionMatch?: boolean;
+	/** Number of skills grouped under the collapsed `skill:` namespace row. */
+	skillCount?: number;
+	/** Semantic kind for prompt actions or special completion items (e.g. `"cursor-message-end"`, `"pr"`, `"issue"`). */
+	actionKind?: string;
 }
 
 type Awaitable<T> = T | Promise<T>;
@@ -341,7 +345,7 @@ function buildSlashCommandCompletions(
 	let skillIcon: string | undefined;
 	let skillIconName: string | undefined;
 
-	const rank = (cmd: CommandEntry, name: string, nameScore: number, inline?: () => void): boolean => {
+	const rank = (cmd: CommandEntry, name: string, nameScore: number, inline?: () => void, groupSkillCount?: number): boolean => {
 		const staticDesc = getStaticCommandDescription(cmd);
 		const descScore = !inline && staticDesc ? subsequenceScore(lowerPrefix, staticDesc.toLowerCase()) * 0.5 : 0;
 		let score = Math.max(nameScore, descScore);
@@ -381,6 +385,7 @@ function buildSlashCommandCompletions(
 				...nativeCommandText(liveDesc, staticDesc, hint),
 				...(descriptionMatch && { descriptionMatch: true }),
 				...(inline && { inlineAction: { accept: "enter" as const, run: inline } }),
+				...(groupSkillCount !== undefined && { skillCount: groupSkillCount }),
 			},
 		});
 		return true;
@@ -425,7 +430,7 @@ function buildSlashCommandCompletions(
 			...(skillIcon && { icon: skillIcon }),
 			...(skillIconName && { iconName: skillIconName }),
 		};
-		rank(group, group.name, lowerPrefix ? scoreCommandTextMatch(lowerPrefix, group.name) : 950);
+		rank(group, group.name, lowerPrefix ? scoreCommandTextMatch(lowerPrefix, group.name) : 950, undefined, skillCount);
 	}
 	return ranked.sort((a, b) => b.score - a.score || b.usage - a.usage).map(match => match.item);
 }

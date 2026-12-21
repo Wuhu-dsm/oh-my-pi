@@ -587,10 +587,14 @@ export class CommandController {
 
 		const loader = new AbortController();
 		const dialog = this.ctx.showEditorAreaDialog(() =>
-			loaderView("Sharing session...", () => {
-				loader.abort();
-				restoreEditor();
-			}),
+			loaderView(
+				"Sharing session...",
+				() => {
+					loader.abort();
+					restoreEditor();
+				},
+				"sharing",
+			),
 		);
 		const restoreEditor = () => dialog.close();
 

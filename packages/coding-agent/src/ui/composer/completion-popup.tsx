@@ -72,6 +72,13 @@ export function CompletionPopup(props: CompletionPopupProps): JSXNode {
 						if (glyph && !item.iconName) spans.unshift({ s: "muted", t: `${glyph} ` });
 						const detail = plainLine(item.nativeDetail ?? item.description ?? "");
 						const state = item.state ? plainLine(item.state) : "";
+						const omp =
+							item.skillCount !== undefined || item.actionKind !== undefined
+								? {
+										...(item.skillCount !== undefined ? { skillCount: item.skillCount } : {}),
+										...(item.actionKind !== undefined ? { actionKind: item.actionKind } : {}),
+									}
+								: undefined;
 						return (
 							<item
 								key={item.value}
@@ -80,6 +87,7 @@ export function CompletionPopup(props: CompletionPopupProps): JSXNode {
 								term={term}
 								detail={detail ? [{ s: "muted", t: detail }] : undefined}
 								value={state ? [{ s: "muted", t: state }] : undefined}
+								omp={omp}
 							/>
 						);
 					})}

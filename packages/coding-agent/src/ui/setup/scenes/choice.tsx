@@ -117,12 +117,16 @@ export class ChoiceModel<T extends string> {
 }
 
 /** The choices as an `omp.select` list. */
-export function ChoiceList<T extends string>(props: { readonly model: ChoiceModel<T> }): JSXNode {
+export function ChoiceList<T extends string>(props: {
+	readonly model: ChoiceModel<T>;
+	readonly listRole?: string;
+}): JSXNode {
 	const model = props.model;
 	return (
 		<col role="omp.select" term={{ pointer: listPointer() }}>
 			<list
 				key="list"
+				role={props.listRole}
 				empty="No items"
 				max={{ lines: model.choices.length }}
 				selected={model.selected}

@@ -325,6 +325,7 @@ export class PromptActionAutocompleteProvider implements AutocompleteProvider {
 						label: action.label,
 						description: action.description,
 						actionId: action.id,
+						actionKind: action.id,
 						execute: action.execute,
 						score: subsequenceScore(query, searchable),
 					} satisfies PromptActionAutocompleteItem & { score: number };

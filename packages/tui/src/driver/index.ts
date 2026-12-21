@@ -178,7 +178,7 @@ export function createTerminalDriver(
 		for (const listener of Array.from(inputListeners)) if (inputListeners.has(listener)) listener(event);
 	};
 	// 仅桌面进程接收带身份的输入包，保留原版终端的按键和粘贴路径。
-	terminal.onInput(process.env.M0_RPC_FD ? event => receiveBound(event, deliver) : deliver);
+	terminal.onInput(process.env.OMP_RPC_PIPE ? event => receiveBound(event, deliver) : deliver);
 	const resizeListeners = new Set<(columns: number, rows: number) => void>();
 
 	let resizeScrollback =

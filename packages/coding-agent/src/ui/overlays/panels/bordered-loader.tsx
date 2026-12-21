@@ -8,6 +8,8 @@ import { cancelKbd } from "../../keys/hints";
 
 export interface BorderedLoaderProps {
 	readonly message: Reactive<string>;
+	/** Semantic loader kind (e.g. `"sharing"`), forwarded via wire prop `omp`. */
+	readonly loaderKind?: string;
 	/** Cancel the wait (escape or the native `cancel` action). */
 	readonly onAbort?: () => void;
 }
@@ -16,6 +18,7 @@ export function BorderedLoader(props: BorderedLoaderProps): JSXNode {
 	return (
 		<card
 			role="omp.hook.loader"
+			omp={props.loaderKind ? { state: props.loaderKind, loaderKind: props.loaderKind } : undefined}
 			onKey={key => {
 				if (!matchesSelectCancel(key) || !props.onAbort) return false;
 				props.onAbort();

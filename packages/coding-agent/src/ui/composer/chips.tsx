@@ -285,6 +285,16 @@ function card(atom: PositionedAttachment, attachment?: CardAttachment, popover?:
 	const annotate = attachment?.annotate;
 	const term: ChipCardTerm = { color: chipColor(data.type, data.n), kind: data.type };
 	const spans = data.type === "paste" ? richTextToSpans(data.content) : [];
+	const pasteTextContent = data.type === "paste" ? spans.map(span => span.t).join("") : undefined;
+	const pasteLineCount = pasteTextContent !== undefined ? pasteTextContent.split("\n").length : undefined;
+	const pasteCharCount = pasteTextContent !== undefined ? pasteTextContent.length : undefined;
+	const chipOmp =
+		data.n !== undefined || pasteLineCount !== undefined
+			? {
+					...(data.n !== undefined ? { index: data.n } : {}),
+					...(pasteLineCount !== undefined ? { lineCount: pasteLineCount, charCount: pasteCharCount } : {}),
+				}
+			: undefined;
 	const size = data.type === "image" || data.type === "video" ? data.dims : undefined;
 	const audioCaption =
 		data.type === "audio"
@@ -315,6 +325,7 @@ function card(atom: PositionedAttachment, attachment?: CardAttachment, popover?:
 			role="omp.composer.chip"
 			tone="accent"
 			kind={data.type}
+			omp={chipOmp}
 			ref={popover?.ref}
 			actions={popover && (() => (popover.enabled() ? PREVIEW_ACTIONS : undefined))}
 			onAction={
@@ -359,7 +370,7 @@ function card(atom: PositionedAttachment, attachment?: CardAttachment, popover?:
 				/>
 			) : null}
 			{data.type === "paste" ? (
-				<text spans={[{ s: "dim", t: textCaption(spans.map(span => span.t).join("")) }]} wrap="none" />
+				<text spans={[{ s: "dim", t: textCaption(pasteTextContent ?? "") }]} wrap="none" />
 			) : loading ? (
 				<text spans={[{ s: "dim", t: LOADING_CAPTION }]} wrap="none" />
 			) : size ? (

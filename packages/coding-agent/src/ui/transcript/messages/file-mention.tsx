@@ -28,6 +28,23 @@ function mentionDetail(file: MentionedFile): string {
 	return file.lineCount === undefined ? "unknown lines" : formatCount("line", file.lineCount);
 }
 
+function mentionMeta(file: MentionedFile): Readonly<Record<string, unknown>> {
+	if (file.skippedReason === "tooLarge" || file.skippedReason === "binary") {
+		return {
+			fileMention: {
+				status: "skipped",
+				binary: file.skippedReason === "binary",
+				skipReason: file.skippedReason,
+				...(typeof file.byteSize === "number" ? { byteSize: file.byteSize } : {}),
+			},
+		};
+	}
+	if (file.image) return { fileMention: { status: "read", isImage: true } };
+	return file.lineCount === undefined
+		? { fileMention: { status: "read", unknownLines: true } }
+		: { fileMention: { status: "read", lines: file.lineCount } };
+}
+
 /** Rows of a `fileMention` message; `indent` pads them. */
 export function fileMentionRows(files: readonly MentionedFile[], indent: number): StatusRow[] {
 	const theme = currentTheme();
@@ -45,6 +62,7 @@ export function fileMentionRows(files: readonly MentionedFile[], indent: number)
 				tone: "info",
 				icon: "read",
 				message: [{ t: "Read" }, { t: " " }, { t: file.path, s: "path" }, ...statusFacts([detail])],
+				omp: mentionMeta(file),
 			},
 		};
 	});

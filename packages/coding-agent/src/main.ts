@@ -316,7 +316,7 @@ function isRpcMode(mode: Args["mode"]): mode is "rpc" | "rpc-ui" {
 }
 
 // 锁定包不自行查版、升级或探测外部模型。私有 RPC 标识在完成连接时会被移除。
-const bundledDesktop = process.env.TERM_PROGRAM === "omp-bot" && !!process.env.M0_RPC_FD;
+const bundledDesktop = process.env.TERM_PROGRAM === "omp-bot" && !!process.env.OMP_RPC_PIPE;
 if (bundledDesktop) process.env.PI_AI_CODEX_CLIENT_VERSION = CODEX_CLIENT_VERSION;
 
 async function checkForNewVersion(currentVersion: string): Promise<string | undefined> {
@@ -775,7 +775,7 @@ async function runInteractiveMode(
 				: undefined;
 		const setupOptions = {
 			resuming,
-			isTTY: !!process.env.M0_RPC_FD || (process.stdin.isTTY && process.stdout.isTTY),
+			isTTY: !!process.env.OMP_RPC_PIPE || (process.stdin.isTTY && process.stdout.isTTY),
 			setupWizardEnabled: cfgStartupSetupWizard.get(settings),
 			force: forceSetupWizard,
 		};
@@ -901,7 +901,7 @@ async function runInteractiveMode(
 		}
 		// 完成启动对话后才允许私有通道访问当前会话。
 		mode.collabController.startupComplete();
-		if (process.env.M0_RPC_FD) attachDesktop(mode);
+		if (process.env.OMP_RPC_PIPE) attachDesktop(mode);
 	} catch (error) {
 		// Init publishes before startup dialogs: withdraw the room before restoring the terminal.
 		try {
@@ -1895,10 +1895,10 @@ export async function runRootCommand(
 		// Classified before opening storage so database connections pick the right busy timeout.
 		const isProtocolMode = isRpcMode(mode) || mode === "acp";
 		// Protocol modes own stdin; reading it as a prompt would consume JSON-RPC frames.
-		const pipedInput = isProtocolMode || process.env.M0_RPC_FD ? undefined : await logger.time("readPipedInput", readPipedInput);
+		const pipedInput = isProtocolMode || process.env.OMP_RPC_PIPE ? undefined : await logger.time("readPipedInput", readPipedInput);
 		// 桌面宿主用独占的标准流传送 TSP，跳过无终端时自动切换到打印模式。
 		const autoPrint =
-			!process.env.M0_RPC_FD && (pipedInput !== undefined || process.stdin.isTTY !== true) &&
+			!process.env.OMP_RPC_PIPE && (pipedInput !== undefined || process.stdin.isTTY !== true) &&
 			!parsedArgs.print &&
 			parsedArgs.mode === undefined;
 		const isInteractive = !parsedArgs.print && !autoPrint && parsedArgs.mode === undefined;

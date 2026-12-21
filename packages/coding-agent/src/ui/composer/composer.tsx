@@ -1694,23 +1694,29 @@ export class Composer {
 	 * hint; the shown prediction; over a draft equal to one of several predictions, how many more
 	 * Tab lists; the provider's argument hint; the word completion.
 	 */
-	readonly #ghost = computed((): string | undefined => {
+	readonly #ghostState = computed((): { text: string; moreCount?: number } | undefined => {
 		const at = this.#wordQuery();
 		if (!at) return undefined;
 		const open = this.#completion();
-		if (open) return this.#predictionPopup || this.#replacing ? undefined : open.items[open.selected]?.hint;
+		if (open) {
+			if (this.#predictionPopup || this.#replacing) return undefined;
+			const hint = open.items[open.selected]?.hint;
+			return hint !== undefined ? { text: hint } : undefined;
+		}
 		const prediction = this.#shownPrediction();
-		if (prediction) return prediction.suffix;
+		if (prediction) return { text: prediction.suffix };
 		const choices = this.#predictions()?.choices();
 		const typed = this.#text();
 		if (choices && choices.length > 1 && !this.#hasSelection() && !typed.includes("\n") && choices.includes(typed)) {
 			const tab = actionKey("tui.input.tab");
-			if (tab) return ` ${tab} ${choices.length - 1} more`;
+			if (tab) return { text: ` ${tab} ${choices.length - 1} more`, moreCount: choices.length - 1 };
 		}
 		const provider = this.#autocomplete;
 		const hint = provider?.getInlineHint && untrack(() => provider.getInlineHint!(at.lines, at.line, at.col));
-		return hint || this.#shownWord();
+		const text = hint || this.#shownWord();
+		return text !== undefined ? { text } : undefined;
 	});
+	readonly #ghost = computed((): string | undefined => this.#ghostState()?.text);
 
 	/** Whether Escape is Vim's (leave Insert/Visual mode, cancel a half-typed command) rather than the app's. */
 	vimConsumesEscape(): boolean {
@@ -3647,6 +3653,10 @@ export class Composer {
 						: undefined
 				}
 				ghost={() => this.#ghost()}
+				omp={() => {
+					const moreCount = this.#ghostState()?.moreCount;
+					return moreCount !== undefined ? { moreCount } : undefined;
+				}}
 				maxLines={() => this.#maxLines()}
 				mode={() => {
 					if (this.#passthrough()) return "PTY";

@@ -186,7 +186,7 @@ function desktopAnswer(answer: string): string {
 
 export class BtwController {
 	#activeRequest: BtwRequest | undefined;
-	readonly #desktop = Boolean(process.env.M0_RPC_FD);
+	readonly #desktop = Boolean(process.env.OMP_RPC_PIPE);
 	#desktopOpen: DesktopBtwOpen | undefined;
 	#desktopOpenSequence = 0;
 	#desktopLoading = false;

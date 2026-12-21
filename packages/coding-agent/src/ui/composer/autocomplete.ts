@@ -48,6 +48,10 @@ export interface AutocompleteItem extends Pick<LiveItem, "inlineAction"> {
 	readonly descriptionMatch?: boolean;
 	/** Dim ghost text at the line end while the item is selected (a command's argument hint). */
 	readonly hint?: string;
+	/** Number of skills grouped under the collapsed `skill:` namespace row. */
+	readonly skillCount?: number;
+	/** Semantic kind for prompt actions or special completion items. */
+	readonly actionKind?: string;
 }
 
 /** Proposals for the token before the caret; `prefix` is that token (`/co`, `@src`). */

@@ -43,7 +43,7 @@ export const updatesScene: SetupScene = {
 							},
 						]}
 					/>
-					<ChoiceList model={model} />
+					<ChoiceList model={model} listRole="omp.setup.auto-update" />
 				</col>
 			),
 			wheel: delta => model.move(delta, false),

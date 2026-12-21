@@ -70,6 +70,7 @@ export function getGithubRefSuggestions(
 		value: `${kind.scheme}://${context.number}`,
 		label: `${kind.label} #${context.number}`,
 		description: kind.description,
+		actionKind: kind.scheme,
 	}));
 	return { items, prefix: context.prefix };
 }

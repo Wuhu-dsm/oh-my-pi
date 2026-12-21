@@ -24,6 +24,8 @@ export interface NodeAttributes extends UiHandlers {
 	propReveal?: Reactive<number | undefined>;
 	/** Terminal-only look facts for painters; the native backend never sends them. */
 	term?: Reactive<Readonly<Record<string, unknown>> | undefined>;
+	/** Structured metadata forwarded as wire prop `omp` for desktop hosts; ignored by terminal painters. */
+	omp?: Reactive<Readonly<Record<string, unknown>> | undefined>;
 	/** Scroll the node into view when added (a placement) or whenever `n` changes. */
 	reveal?: Reactive<RevealAt | Reveal | undefined>;
 	/** Forwarded keyboard scrolling of the scroller holding the node. */

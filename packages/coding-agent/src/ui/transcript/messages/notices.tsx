@@ -51,6 +51,8 @@ export interface NoticeProps {
 	/** Terminal-only look facts (a line notice's styled text). */
 	readonly term?: Readonly<Record<string, unknown>>;
 	readonly hidden?: Reactive<boolean | undefined>;
+	/** Structured metadata forwarded via wire prop `omp`. */
+	readonly omp?: Readonly<Record<string, unknown>>;
 }
 
 function messageProps(message: TspText): {
@@ -74,6 +76,7 @@ export function Notice(props: NoticeProps): JSXNode {
 			gap="sm"
 			align="start"
 			hidden={props.hidden}
+			omp={props.omp}
 			term={{
 				...props.term,
 				...(terminal !== undefined ? { alt: terminal } : {}),
@@ -124,6 +127,8 @@ export interface StatusRow {
 		readonly message: readonly TspSpan[];
 		/** A body row: joins the notice row before it natively. */
 		readonly body?: boolean;
+		/** Structured metadata forwarded via wire prop `omp`. */
+		readonly omp?: Readonly<Record<string, unknown>>;
 	};
 }
 
@@ -142,6 +147,7 @@ export function StatusBlock(props: { rows: readonly StatusRow[] }): JSXNode {
 					tone={group.head.native.tone}
 					icon={group.head.native.icon}
 					message={group.head.native.message}
+					omp={group.head.native.omp}
 					body={
 						group.body.length > 0
 							? group.body.map(row => <text spans={row.native.message} wrap="word" />)

@@ -85,8 +85,8 @@ export function ruledTextView(text: string): JSXNode {
 }
 
 /** A cancellable wait in the composer's place. */
-export function loaderView(message: string, onAbort: () => void): JSXNode {
-	return <BorderedLoader message={message} onAbort={onAbort} />;
+export function loaderView(message: string, onAbort: () => void, loaderKind?: string): JSXNode {
+	return <BorderedLoader message={message} loaderKind={loaderKind} onAbort={onAbort} />;
 }
 
 export function contextViewerView(model: ContextViewerModel): JSXNode {

@@ -106,15 +106,38 @@ export function AdvisorMessage(props: {
 			<row key="head" gap="sm" align="center" role="omp.advisor.head">
 				<icon name={look.icon} tone={look.tone} />
 				<text spans={tally(notes)} grow={1} />
-				<text role="omp.advisor.source" spans={[{ t: sources.size === 1 && sole ? sole : "Advisor", s: "dim" }]} />
+				<text
+					role="omp.advisor.source"
+					omp={{
+						sourceKind: sources.size === 1 && sole ? "named" : "default",
+						...(sources.size === 1 && sole ? { source: sole } : {}),
+					}}
+					spans={[{ t: sources.size === 1 && sole ? sole : "Advisor", s: "dim" }]}
+				/>
 			</row>
 			{notes.map((note, index) => {
+				const severity = rankOf(note);
 				if (notes.length === 1) {
-					return <text propKey={`n${index}`} role="omp.advisor.note" spans={spansOf(note)} wrap="word" />;
+					return (
+						<text
+							propKey={`n${index}`}
+							role="omp.advisor.note"
+							omp={{ severity }}
+							spans={spansOf(note)}
+							wrap="word"
+						/>
+					);
 				}
-				const { tone, icon, label } = RANK_LOOK[rankOf(note)];
+				const { tone, icon, label } = RANK_LOOK[severity];
 				return (
-					<row key={`n${index}`} gap="sm" align="start" role="omp.advisor.note" tone={tone}>
+					<row
+						key={`n${index}`}
+						gap="sm"
+						align="start"
+						role="omp.advisor.note"
+						tone={tone}
+						omp={{ severity }}
+					>
 						<icon name={icon} tone={tone} aria={label} />
 						<text spans={spansOf(note)} wrap="word" grow={1} shrink={1} />
 					</row>

@@ -49,8 +49,8 @@ export function PauseScreen(props: PauseScreenProps): JSXNode {
 		? { s: "success", t: "Paused — ready to suspend" }
 		: { s: "warning", t: "Pausing — waiting for work to settle" };
 	const counts = [
-		["unsettled-turns", "omp.pause.unsettled-turn-count", `Unsettled turns: ${work.unsettledTurns}`],
-		["unfinished-jobs", "omp.pause.unfinished-job-count", `Unfinished jobs: ${work.unfinishedJobs}`],
+		["unsettled-turns", "omp.pause.unsettled-turn-count", work.unsettledTurns, `Unsettled turns: ${work.unsettledTurns}`],
+		["unfinished-jobs", "omp.pause.unfinished-job-count", work.unfinishedJobs, `Unfinished jobs: ${work.unfinishedJobs}`],
 	] as const;
 	return (
 		<col
@@ -81,7 +81,7 @@ export function PauseScreen(props: PauseScreenProps): JSXNode {
 			</row>
 			<col key="settlement-status" role="omp.pause.settlement-status" gap="sm">
 				<text key="settlement" role="omp.pause.settlement" spans={[settlement]} />
-				{!settled && counts.map(([key, role, t]) => <text key={key} role={role} spans={[{ s: "muted", t }]} />)}
+				{!settled && counts.map(([key, role, count, t]) => <text key={key} role={role} omp={{ count }} spans={[{ s: "muted", t }]} />)}
 			</col>
 			<col key="facts" role="omp.pause.facts" gap="md">
 				{FACTS.map(([icon, head, body], index) => (
