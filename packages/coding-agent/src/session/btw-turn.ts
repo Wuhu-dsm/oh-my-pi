@@ -147,6 +147,10 @@ export function runBtwTurn(
 	session: Pick<AgentSession, "model" | "runEphemeralTurn">,
 	args: BtwPromptFlags & {
 		question: string;
+		/** Optional explicit model snapshot for this side turn; never mutates `session.model`. */
+		model?: Model;
+		/** When `false`, disables read-only tools for this side turn (default: `true`). */
+		allowReadTools?: boolean;
 		fileContext?: string;
 		/** Images attached to this question; earlier turns replay their own. */
 		images?: ImageContent[];
@@ -161,7 +165,7 @@ export function runBtwTurn(
 		signal: AbortSignal;
 	},
 ): Promise<EphemeralTurnResult> {
-	const model = session.model;
+	const model = args.model ?? session.model;
 	if (!model) throw new Error("No active model available for /btw.");
 	const history: Message[] = args.replay ? [...args.replay] : [];
 	if (!args.replay) {
@@ -174,6 +178,7 @@ export function runBtwTurn(
 		}
 	}
 	return session.runEphemeralTurn({
+		...(args.model ? { model: args.model } : {}),
 		promptText: prompt.render(btwUserPrompt, {
 			question: promptQuestion(args),
 			inject: args.inject,
@@ -185,7 +190,7 @@ export function runBtwTurn(
 		// /btw answers are read in full and saved to history: keep the
 		// repeated-line collapse, but not the 4 KiB cap meant for one-liners.
 		replyMaxBytes: Number.POSITIVE_INFINITY,
-		readTools: BTW_READ_TOOLS,
+		readTools: args.allowReadTools === false ? undefined : BTW_READ_TOOLS,
 		purpose: "btw",
 		onTextDelta: args.onTextDelta,
 		signal: args.signal,

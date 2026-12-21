@@ -18,6 +18,47 @@ export {
 	getBtwTurnKey,
 } from "./btw-history-model";
 
+export interface BtwSidePreferences {
+	/** Optional side-chat model selector; absent means follow the main session model. */
+	readonly model?: { readonly provider: string; readonly id: string };
+	/** When `false`, side turns run without read-only tools; absent or `true` permits read/grep/glob. */
+	readonly allowReadTools?: boolean;
+}
+
+const modelSelectorSchema = type({ provider: "string > 0", id: "string > 0", "+": "reject" });
+const preferencesSchema = type({
+	"model?": modelSelectorSchema,
+	"allowReadTools?": "boolean",
+	"+": "reject",
+});
+/** Non-`.json` sidecar name so older hosts ignore it when scanning `entry-*.json` records. */
+const PREFERENCES_FILE = "settings.prefs";
+
+function parsePreferences(value: unknown): BtwSidePreferences {
+	const result = preferencesSchema(value);
+	if (result instanceof type.errors) {
+		throw new Error(`Invalid BTW preferences: ${result.summary}`);
+	}
+	return Object.freeze({
+		...(result.model ? { model: Object.freeze({ provider: result.model.provider, id: result.model.id }) } : {}),
+		...(result.allowReadTools !== undefined ? { allowReadTools: result.allowReadTools } : {}),
+	});
+}
+
+async function readPreferences(filePath: string): Promise<BtwSidePreferences> {
+	try {
+		const stat = await fs.lstat(filePath);
+		if (!stat.isFile()) return Object.freeze({});
+		const raw = await fs.readFile(filePath, "utf8");
+		return parsePreferences(JSON.parse(raw));
+	} catch (error) {
+		if (!isEnoent(error)) {
+			logger.warn("Ignoring unreadable BTW preferences", { path: filePath, error: toError(error).message });
+		}
+		return Object.freeze({});
+	}
+}
+
 const imageSchema = type({ type: "'image'", data: "string", mimeType: "string" });
 const turnFields = {
 	question: "string",
@@ -127,6 +168,7 @@ export class BtwHistoryStore {
 	readonly #records = new Map<string, BtwHistoryRecord>();
 	readonly #revisions = new Map<string, string>();
 	readonly #leases = new Map<string, FileLockHandle>();
+	#preferences: BtwSidePreferences = Object.freeze({});
 	#snapshot: readonly BtwHistoryRecord[] = Object.freeze([]);
 	#pending: Promise<void> = Promise.resolve();
 	#writeError: Error | undefined;
@@ -165,12 +207,101 @@ export class BtwHistoryStore {
 			store.#records.set(stored.record.id, snapshotRecord(aside ? { ...record, aside: true } : record, true));
 			store.#revisions.set(stored.record.id, stored.revision);
 		}
+		store.#preferences = await readPreferences(path.join(store.#directory, PREFERENCES_FILE));
 		store.#refreshSnapshot();
 		return store;
 	}
 
 	getRecords(): readonly BtwHistoryRecord[] {
 		return this.#snapshot;
+	}
+
+	getPreferences(): BtwSidePreferences {
+		return this.#preferences;
+	}
+
+	async setPreferences(next: BtwSidePreferences): Promise<void> {
+		if (this.#writeError) throw this.#writeError;
+		const saved = parsePreferences({
+			...(next.model ? { model: { provider: next.model.provider, id: next.model.id } } : {}),
+			...(next.allowReadTools !== undefined ? { allowReadTools: next.allowReadTools } : {}),
+		});
+		if (this.#directory === undefined) {
+			this.#preferences = saved;
+			return;
+		}
+		const directory = this.#directory;
+		const content = `${JSON.stringify(saved)}\n`;
+		const write = this.#pending.then(async () => {
+			if (this.#writeError) throw this.#writeError;
+			await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+			if (process.platform !== "win32") await fs.chmod(directory, 0o700);
+			await writeFileAtomically(path.join(directory, PREFERENCES_FILE), content);
+			this.#preferences = saved;
+		});
+		this.#pending = write.catch(error => {
+			this.#writeError ??= toError(error);
+			for (const lease of this.#leases.values()) lease.release();
+			this.#leases.clear();
+		});
+		await write;
+	}
+
+	async delete(id: string): Promise<boolean> {
+		if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id)) {
+			throw new Error("Invalid BTW history record id");
+		}
+		if (this.#writeError) throw this.#writeError;
+		if (this.#directory === undefined) {
+			const existing = this.#records.get(id);
+			if (!existing || getBtwLatestTurn(existing).status === "running") return false;
+			this.#records.delete(id);
+			this.#refreshSnapshot();
+			return true;
+		}
+		const directory = this.#directory;
+		let deleted = false;
+		const write = this.#pending.then(async () => {
+			if (this.#writeError) throw this.#writeError;
+			const existing = this.#records.get(id);
+			if (!existing || getBtwLatestTurn(existing).status === "running") return;
+			const filePath = path.join(directory, recordFileName(id));
+			let lease = this.#leases.get(id);
+			let ownsLease = false;
+			if (!lease) {
+				lease = await acquireFileLock(filePath);
+				ownsLease = true;
+			}
+			try {
+				const stored = await readRecord(filePath);
+				if (stored?.revision !== this.#revisions.get(id)) {
+					throw new BtwHistoryConflictError(id);
+				}
+				await Promise.all([
+					fs.rm(filePath, { force: true }),
+					fs.rm(path.join(directory, titleFileName(id)), { force: true }),
+					fs.rm(path.join(directory, `entry-${id}.aside`), { force: true }),
+				]);
+				this.#revisions.delete(id);
+				this.#records.delete(id);
+				this.#refreshSnapshot();
+				deleted = true;
+			} finally {
+				if (ownsLease) {
+					lease.release();
+				} else {
+					lease.release();
+					this.#leases.delete(id);
+				}
+			}
+		});
+		this.#pending = write.catch(error => {
+			this.#writeError ??= toError(error);
+			for (const lease of this.#leases.values()) lease.release();
+			this.#leases.clear();
+		});
+		await write;
+		return deleted;
 	}
 
 	upsert(record: BtwHistoryRecord): Promise<void> {

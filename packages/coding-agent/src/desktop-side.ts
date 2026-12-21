@@ -18,8 +18,29 @@ function decode(action: unknown): DesktopBtwAction | undefined {
 		case "retry":
 		case "branch":
 		case "inject":
+		case "delete":
 			return id && "turn" in action && typeof action.turn === "string"
 				? { kind: action.kind, id, turn: action.turn }
+				: undefined;
+		case "set_model": {
+			const keys = Object.keys(action);
+			if (keys.length === 1) return { kind: "set_model" };
+			if (
+				keys.length === 3 &&
+				"provider" in action &&
+				typeof action.provider === "string" &&
+				action.provider.length > 0 &&
+				"modelId" in action &&
+				typeof action.modelId === "string" &&
+				action.modelId.length > 0
+			) {
+				return { kind: "set_model", provider: action.provider, modelId: action.modelId };
+			}
+			return undefined;
+		}
+		case "set_permission":
+			return "mode" in action && (action.mode === "readonly" || action.mode === "none")
+				? { kind: "set_permission", mode: action.mode }
 				: undefined;
 	}
 }

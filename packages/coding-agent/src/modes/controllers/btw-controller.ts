@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage, ImageContent, Message } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, ImageContent, Message, Model } from "@oh-my-pi/pi-ai";
 import { jsx, type KeyEvent, type PasteEvent, type Signal, signal, untrack } from "@oh-my-pi/pi-tui";
 import { extractFileMentions, readDesktopFiles } from "../../utils/file-mentions";
 import { replaceTabs } from "../../utils/text-width";
@@ -66,6 +66,10 @@ interface BtwRequest extends BtwTurnStart {
 	persisted: boolean;
 	/** `btw.inject` eligibility when asked, fixed so instruction, highlighted block, and inject key agree. */
 	injectEnabled: boolean;
+	/** Desktop side-chat explicit model snapshot (does not mutate main session model). */
+	desktopModel?: Model;
+	/** Desktop side-chat read-only tool policy (`false` disables read/grep/glob). */
+	allowReadTools?: boolean;
 	/** Set when the request completed while active with visible text: what copy and branch act on. */
 	completed?: { copyText: string; assistantMessage: AssistantMessage };
 	/** The working span this turn answers in (`steeringTarget: aside`): a block it holds steers main as soon as it closes. */
@@ -175,7 +179,9 @@ function isCopyable(panel: BtwPanelState): boolean {
 export type DesktopBtwAction =
 	| { kind: "start"; text: string; refs?: string }
 	| { kind: "follow"; id: string; text: string; refs?: string }
-	| { kind: "stop" | "retry" | "branch" | "inject"; id: string; turn: string };
+	| { kind: "stop" | "retry" | "branch" | "inject" | "delete"; id: string; turn: string }
+	| { kind: "set_model"; provider?: string; modelId?: string }
+	| { kind: "set_permission"; mode: "readonly" | "none" };
 
 type DesktopBtwOpen = { sequence: number; kind: "overview" } | { sequence: number; kind: "detail"; id: string };
 
@@ -1094,18 +1100,71 @@ export class BtwController {
 		this.#desktopOpen = id ? { sequence, kind: "detail", id } : { sequence, kind: "overview" };
 	}
 
+	#desktopAvailableModels(): Model[] {
+		try {
+			return this.ctx.session.modelRegistry.getAvailable();
+		} catch {
+			return [];
+		}
+	}
+
+	#desktopResolvedModel(store: BtwHistoryStore | undefined): {
+		effective: Model | undefined;
+		snapshot: { provider: string; id: string; name: string; follow: boolean; missing?: boolean } | null;
+		explicit: Model | undefined;
+	} {
+		const saved = store?.getPreferences().model;
+		if (saved) {
+			const match = this.#desktopAvailableModels().find(
+				item => item.provider === saved.provider && item.id === saved.id,
+			);
+			if (match) {
+				return {
+					effective: match,
+					explicit: match,
+					snapshot: { provider: match.provider, id: match.id, name: match.name, follow: false },
+				};
+			}
+			return {
+				effective: undefined,
+				explicit: undefined,
+				snapshot: {
+					provider: saved.provider,
+					id: saved.id,
+					name: `${saved.provider}/${saved.id}`,
+					follow: false,
+					missing: true,
+				},
+			};
+		}
+		const main = this.ctx.session.model;
+		return {
+			effective: main,
+			explicit: undefined,
+			snapshot: main ? { provider: main.provider, id: main.id, name: main.name, follow: true } : null,
+		};
+	}
+
 	desktopSnapshot() {
 		const valid = this.#desktop && !this.ctx.focusedAgentId && !this.ctx.collabGuest;
 		const store = valid && this.#storeKey === this.#viewStoreKey() ? this.#store : undefined;
 		const busy = this.#busy() || this.#answering();
 		const mainStreaming = this.ctx.session.isStreaming;
+		const resolved = valid ? this.#desktopResolvedModel(store) : undefined;
+		const allowReadTools = store?.getPreferences().allowReadTools !== false;
+		const sideModels = valid
+			? this.#desktopAvailableModels().map(item => ({ provider: item.provider, id: item.id, name: item.name }))
+			: [];
 		return {
 			root: this.ctx.sessionManager.getSessionId(),
 			running: valid && (this.#desktopLoading || this.#starting || this.#answering()),
 			loading: this.#desktopLoading,
 			failed: this.#desktopHistoryFailed,
-			canAsk: Boolean(store && !busy && this.ctx.session.model),
-			model: valid ? this.ctx.session.model?.name : undefined,
+			canAsk: Boolean(store && !busy && resolved?.effective),
+			model: valid ? resolved?.effective?.name : undefined,
+			sideModel: valid ? (resolved?.snapshot ?? null) : null,
+			sidePermission: allowReadTools ? "readonly" : "none",
+			sideModels,
 			open: valid ? this.#desktopOpen : undefined,
 			topics: store ? this.#historyRecords(store).map(record => {
 				const latest = getBtwLatestTurn(record);
@@ -1214,15 +1273,73 @@ export class BtwController {
 					text = text ? `${text}\n${action.refs}` : action.refs;
 				}
 				if (!text.trim()) return denied;
+				const activeStore = store ?? (await this.#loadHistory());
+				if (!current()) return denied;
+				const resolved = this.#desktopResolvedModel(activeStore);
+				if (!resolved.effective) return denied;
+				const allowReadTools = activeStore.getPreferences().allowReadTools !== false;
 				const ok = await this.#start(text, record?.id, undefined, images, undefined, undefined, {
 					current,
 					retry: latest !== undefined,
 					fileContext,
+					model: resolved.explicit,
+					allowReadTools,
 				});
 				return ok ? { ok, id: this.#activeRequest?.record.id } : denied;
 			}
 			case "stop":
 				return { ok: active?.record.id === action.id && current() && this.handleCancel() };
+			case "delete": {
+				if (!store || !record || this.#busy()) return denied;
+				if (active?.record.id === action.id && isRunning(active.record)) return denied;
+				await this.flush();
+				if (!current() || this.#store !== store || this.#storeKey !== this.#viewStoreKey()) return denied;
+				if (this.#activeRequest?.record.id === action.id && isRunning(this.#activeRequest.record)) return denied;
+				const deleted = await store.delete(action.id);
+				if (!deleted) return denied;
+				this.#desktopTransferred.delete(action.id);
+				if (this.#desktopOpen?.kind === "detail" && this.#desktopOpen.id === action.id) {
+					this.#desktopOpen = undefined;
+				}
+				if (this.#activeRequest?.record.id === action.id && !isRunning(this.#activeRequest.record)) {
+					this.#activeRequest.panel.close();
+					this.#activeRequest = undefined;
+				}
+				this.#refreshHistory();
+				return { ok: true, id: action.id };
+			}
+			case "set_model": {
+				if (this.#busy()) return denied;
+				const targetStore = await this.#loadHistory();
+				if (!current() || this.#store !== targetStore || this.#storeKey !== this.#viewStoreKey()) return denied;
+				const prefs = targetStore.getPreferences();
+				if (action.provider === undefined && action.modelId === undefined) {
+					await targetStore.setPreferences({
+						...(prefs.allowReadTools !== undefined ? { allowReadTools: prefs.allowReadTools } : {}),
+					});
+					return { ok: true };
+				}
+				const found = this.#desktopAvailableModels().find(
+					item => item.provider === action.provider && item.id === action.modelId,
+				);
+				if (!found) return denied;
+				await targetStore.setPreferences({
+					...prefs,
+					model: { provider: found.provider, id: found.id },
+				});
+				return { ok: true, model: { provider: found.provider, id: found.id, name: found.name } };
+			}
+			case "set_permission": {
+				if (this.#busy()) return denied;
+				const targetStore = await this.#loadHistory();
+				if (!current() || this.#store !== targetStore || this.#storeKey !== this.#viewStoreKey()) return denied;
+				const prefs = targetStore.getPreferences();
+				await targetStore.setPreferences({
+					...(prefs.model ? { model: prefs.model } : {}),
+					allowReadTools: action.mode === "readonly",
+				});
+				return { ok: true, mode: action.mode };
+			}
 			case "inject": {
 				if (!record || this.#busy() || this.#desktopTransferred.has(action.id))
 					return denied;
@@ -1262,7 +1379,13 @@ export class BtwController {
 		images?: ImageContent[],
 		title?: string,
 		spanTurn?: { span: BtwSpan; message: BtwSpanMessage },
-		desktop?: { current: () => boolean; retry: boolean; fileContext?: string },
+		desktop?: {
+			current: () => boolean;
+			retry: boolean;
+			fileContext?: string;
+			model?: Model;
+			allowReadTools?: boolean;
+		},
 	): Promise<boolean> {
 		if (signal?.aborted || desktop?.current() === false) return false;
 		// A span turn that cannot start says nothing: its message still reaches main the usual way.
@@ -1309,7 +1432,7 @@ export class BtwController {
 			if (recordId && (!previous || isRunning(previous)))
 				return refuse("This side conversation is unavailable or still running.");
 			if (this.ctx.collabGuest) return fail("/btw is unavailable in a collab session: the host runs every turn.");
-			if (!viewSession.model) return fail("No active model available for /btw.");
+			if (!desktop?.model && !viewSession.model) return fail("No active model available for /btw.");
 			await this.#sessionManager.ensureOnDisk();
 			if (stale()) return false;
 			if (!previous) this.#historyOverlay?.close();
@@ -1329,6 +1452,8 @@ export class BtwController {
 				persisted: false,
 				// A span's blocks are how its messages reach main: always asked for, whatever `btw.inject` says.
 				injectEnabled: spanTurn !== undefined || this.#injectEnabled(),
+				desktopModel: desktop?.model,
+				allowReadTools: desktop?.allowReadTools,
 				span: spanTurn?.span,
 				spanMessage: spanTurn?.message,
 			};
@@ -1565,6 +1690,8 @@ export class BtwController {
 			const replay = this.#desktop ? undefined : request.span?.replay;
 			const { replyText, assistantMessage, messages } = await runBtwTurn(request.session, {
 				question: request.question,
+				model: request.desktopModel,
+				allowReadTools: request.allowReadTools,
 				fileContext: getBtwLatestTurn(request.record).fileContext,
 				images: request.images,
 				history: request.history,

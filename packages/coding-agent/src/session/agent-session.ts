@@ -10997,9 +10997,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		});
 	}
 
-	#normalizeImagesForModel(images: ImageContent[] | undefined): Promise<ImageContent[] | undefined> {
+	#normalizeImagesForModel(images: ImageContent[] | undefined, model = this.model): Promise<ImageContent[] | undefined> {
 		return normalizeModelContextImages(images, {
-			model: this.model,
+			model,
 			autoResize: !cfgImagesNoAutoResize.get(this.settings),
 		});
 	}
@@ -17475,7 +17475,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	async #runEphemeralTurn(args: EphemeralTurnOptions): Promise<EphemeralTurnResult> {
 		if (this.#collabReplica) throw new CollabReplicaTurnError();
 		using _writer = this.#independentMoveWriter.enter();
-		const model = this.model;
+		const model = args.model ?? this.model;
 		if (!model) {
 			throw new Error("No active model on session");
 		}
@@ -17487,7 +17487,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// `modelsAreEqual` intentionally compares only provider/id, while a
 			// replacement with that same identity can still change routing and wire
 			// behavior (baseUrl, requestModelId, compatibility settings, etc.).
-			if (this.model !== model) throw new Error("Active model changed during ephemeral turn; retry.");
+			if (!args.model && this.model !== model) throw new Error("Active model changed during ephemeral turn; retry.");
 			if (this.#sessionGeneration !== sessionGeneration) {
 				throw new Error("Active session changed during ephemeral turn; retry.");
 			}
@@ -17514,7 +17514,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 		// Images, those of earlier side turns too, get a prompt's handling: normalized for the model. The
 		// provider-context transform describes them for a text-only one.
-		const promptImages = await this.#normalizeImagesForModel(args.promptImages);
+		const promptImages = await this.#normalizeImagesForModel(args.promptImages, model);
 		const history = args.history && (await this.#prepareSideHistory(args.history));
 		assertEphemeralTurnReady();
 		const cacheSessionId = this.sessionId;
