@@ -1,13 +1,19 @@
 import type { DesktopBtwAction } from "./modes/controllers/btw-controller";
 import type { InteractiveMode } from "./modes/interactive-mode";
 
-function decode(action: unknown): DesktopBtwAction | undefined {
+type DecodedSideAction = DesktopBtwAction | { kind: "paste"; paste: unknown };
+
+function decode(action: unknown): DecodedSideAction | undefined {
 	if (!action || typeof action !== "object" || !("kind" in action)) return;
 	const id = "id" in action && typeof action.id === "string" && action.id ? action.id : undefined;
 	switch (action.kind) {
+		case "paste":
+			return Object.keys(action).length === 2 && "paste" in action
+				? { kind: "paste", paste: action.paste }
+				: undefined;
 		case "start":
 		case "follow": {
-			if (!("text" in action) || typeof action.text !== "string" || action.text.includes("omp-paste:")) return;
+			if (!("text" in action) || typeof action.text !== "string") return;
 			const refs = "refs" in action ? action.refs : undefined;
 			if (refs !== undefined && typeof refs !== "string") return;
 			const text = action.text;
@@ -54,6 +60,14 @@ export async function sideAction(
 	const decoded = decode(action);
 	if (!decoded) return { ok: false };
 	try {
+		if (decoded.kind === "paste") {
+			return await mode.desktopSidePasteAction(decoded.paste, current);
+		}
+		if (decoded.kind === "start" || decoded.kind === "follow") {
+			const text = mode.resolveDesktopSidePaste(decoded.text);
+			if (text === false) return { ok: false };
+			return await mode.desktopSide.desktopAction({ ...decoded, text }, current, branchCurrent);
+		}
 		return await mode.desktopSide.desktopAction(decoded, current, branchCurrent);
 	} catch {
 		return { ok: false };

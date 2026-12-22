@@ -8523,6 +8523,19 @@ export class InteractiveMode implements InteractiveModeContext {
 		);
 	}
 
+	desktopSidePasteAction(action: unknown, current: () => boolean) {
+		const session = this.session;
+		const id = session.sessionId;
+		return this.#inputController.desktopSidePasteAction(action, () =>
+			current() && this.session === session && session.sessionId === id
+			&& !this.approvalOwnsComposer && !this.collabGuest,
+		);
+	}
+
+	resolveDesktopSidePaste(text: string): string | false {
+		return this.#inputController.resolveDesktopSidePaste(text, this.sessionManager.getSessionId());
+	}
+
 	invalidateSecretsAutocomplete(): void {
 		this.#inputController.invalidateSecretsAutocomplete();
 	}

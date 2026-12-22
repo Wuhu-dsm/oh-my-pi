@@ -9,7 +9,7 @@ import { emergencyTerminalRestore } from "@oh-my-pi/pi-tui/driver/session";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { isEnoent, logger, postmortem, sanitizeText } from "@oh-my-pi/pi-utils";
 import { flattenRichText, type RichText, type RichTextAtom, type RichTextPart } from "@oh-my-pi/pi-wire";
-import { DesktopPaste } from "../../desktop-paste";
+import { DesktopPaste, hasOnlyValidPasteTokens } from "../../desktop-paste";
 import { readDesktopFiles } from "../../utils/file-mentions";
 import type { SecretPasteAnswer, SecretPasteQuestion } from "../../ui/overlays/panels/secret-paste-prompt";
 import {
@@ -404,6 +404,7 @@ export class InputController {
 	// flow. Seeded from 0 and bumped past existing paste files.
 	#pasteCounter = 0;
 	readonly #desktopPaste = new DesktopPaste();
+	readonly #desktopSidePaste = new DesktopPaste();
 	// Bare command word held for a confirming second Enter (`input.bareSlashCommands`
 	// outside an empty session), bound to the session it was armed in. Any other
 	// submission disarms it; a session switch invalidates it, so a word armed in
@@ -550,17 +551,38 @@ export class InputController {
 		}
 	}
 
-	desktopPasteAction(value: unknown, current: () => boolean) {
-		return this.#desktopPaste.action(value, {
+	#pasteScope(current: () => boolean) {
+		return {
 			root: this.ctx.session.sessionId,
 			current,
-			detect: text => detectPastedSecrets(text, { assignments: true }),
-			protect: (text, spans, ask, stillCurrent) => {
+			detect: (text: string) => detectPastedSecrets(text, { assignments: true }),
+			protect: (
+				text: string,
+				spans: readonly DetectedSecretSpan[],
+				ask: (question: SecretPasteQuestion) => Promise<SecretPasteAnswer | undefined>,
+				stillCurrent: () => boolean,
+			) => {
 				const enabled = isSecretsPasteEnabled(cfgSecretsEnabled.get(this.ctx.settings));
 				return enabled ? this.#namePastedSecrets(text, spans, { ask, current: stillCurrent }) : Promise.resolve([text]);
 			},
-			save: (text, stillCurrent) => this.#savePasteFile(text, stillCurrent),
-		});
+			save: (text: string, stillCurrent: () => boolean) => this.#savePasteFile(text, stillCurrent),
+		};
+	}
+
+	desktopPasteAction(value: unknown, current: () => boolean) {
+		return this.#desktopPaste.action(value, this.#pasteScope(current));
+	}
+
+	desktopSidePasteAction(value: unknown, current: () => boolean) {
+		return this.#desktopSidePaste.action(value, this.#pasteScope(current));
+	}
+
+	resolveDesktopSidePaste(text: string, root: string): string | false {
+		if (!text.includes("omp-paste:")) return text;
+		if (!hasOnlyValidPasteTokens(text)) return false;
+		const parts = this.#desktopSidePaste.resolve(text, root);
+		if (!parts) return false;
+		return richTextToLlmText(parts, { obfuscator: this.ctx.session.obfuscator });
 	}
 
 	async #namePastedSecrets(

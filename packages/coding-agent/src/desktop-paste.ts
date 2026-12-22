@@ -2,11 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { RichTextAtom, RichTextPart } from "@oh-my-pi/pi-wire";
 import type { InteractiveMode } from "./modes/interactive-mode";
 import type { DetectedSecretSpan } from "./secrets/detect";
+import { PASTE_MAX_CHARS } from "./ui/composer/attachments";
 import type { SecretPasteAnswer, SecretPasteQuestion } from "./ui/overlays/panels/secret-paste-prompt";
 
 const MAX_TEXT_BYTES = 4 * 1024 * 1024;
 const TOKEN_PREFIX = "omp-paste:";
-const TOKEN = /omp-paste:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
+const ESCAPED_PREFIX = "omp-paste::";
+const TOKEN_BODY = "omp-paste:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const TOKEN = new RegExp(TOKEN_BODY, "g");
+const TOKEN_STICKY = new RegExp(TOKEN_BODY, "y");
 const ESCAPED_TOKEN_PREFIX = /omp-paste::/g;
 
 type Mode = "capsule" | "local" | "wrap";
@@ -95,8 +99,9 @@ function parse(value: unknown): Action | undefined {
 }
 
 function lines(text: string): number {
+	if (!text) return 0;
 	let count = 1;
-	for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count++;
+	for (let at = text.indexOf("\n"); at !== -1 && at + 1 < text.length; at = text.indexOf("\n", at + 1)) count++;
 	return count;
 }
 
@@ -170,7 +175,7 @@ export class DesktopPaste {
 		}, current);
 		if (!current()) return ERROR;
 		const count = lines(text);
-		if (pastedPlain || count < 100) return this.#inline(scope.root, content, pastedPlain || (suspect && !content.some(part => typeof part !== "string")));
+		if (pastedPlain || (count < 100 && text.length <= PASTE_MAX_CHARS)) return this.#inline(scope.root, content, pastedPlain || (suspect && !content.some(part => typeof part !== "string")));
 		if (count >= 1000 && !suspect && content.length === 1 && typeof content[0] === "string") {
 			const uri = await scope.save(text, current).catch(() => undefined);
 			if (!current()) return ERROR;
@@ -266,6 +271,20 @@ export class DesktopPaste {
 		if (end < text.length) parts.push(text.slice(end).replace(ESCAPED_TOKEN_PREFIX, TOKEN_PREFIX));
 		return parts;
 	}
+}
+
+export function hasOnlyValidPasteTokens(text: string): boolean {
+	let at = 0;
+	while ((at = text.indexOf(TOKEN_PREFIX, at)) !== -1) {
+		if (text.startsWith(ESCAPED_PREFIX, at)) {
+			at += ESCAPED_PREFIX.length;
+			continue;
+		}
+		TOKEN_STICKY.lastIndex = at;
+		if (!TOKEN_STICKY.exec(text)) return false;
+		at = TOKEN_STICKY.lastIndex;
+	}
+	return true;
 }
 
 export function pasteAction(mode: InteractiveMode, action: unknown, current: () => boolean) {
