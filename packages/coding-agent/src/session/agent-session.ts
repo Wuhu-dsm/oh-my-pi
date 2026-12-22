@@ -531,6 +531,7 @@ import {
 	buildTitleDriftTurns,
 	projectSkillPromptText,
 	readSkillPromptDetails,
+	BTW_INJECT_MESSAGE_TYPE,
 	CHECKPOINT_ACTIVE_REMINDER_TYPE,
 	type CustomMessage,
 	type CustomMessagePayload,
@@ -1455,7 +1456,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Messages queued to be included with the next user prompt as context ("asides"). */
 	#pendingNextTurnMessagesValue: CustomMessage[] = [];
-	/** Rows kept out of context that arrived while a run was live; drawn and saved once it ends or the next prompt starts. */
+	/** Rows that should not start or extend a live run; drawn and saved once it ends or the next prompt starts. */
 	#pendingExcludedRows: CustomMessage[] = [];
 	#scheduledHiddenNextTurnGenerationValue: number | undefined = undefined;
 	/** Resolvers woken on any change to an input that {@link queuedMessageCount} reads, or on dispose. */
@@ -2230,7 +2231,39 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 	}
 
-	/** Draw and save the rows kept out of context that a live run queued (see {@link #pendingExcludedRows}). */
+	/** The durable message itself, or an append waiting for the current stream, owns the receipt. */
+	hasBtwAnswer(key: string): boolean {
+		const matches = (row: { customType: string; details?: unknown }) =>
+			row.customType === BTW_INJECT_MESSAGE_TYPE &&
+			row.details !== null &&
+			typeof row.details === "object" &&
+			"btwTurn" in row.details &&
+			row.details.btwTurn === key;
+		return (
+			this.#pendingExcludedRows.some(matches) ||
+			this.agent.state.messages.some(row => row.role === "custom" && matches(row)) ||
+			this.sessionManager.getEntries().some(row => row.type === "custom_message" && matches(row))
+		);
+	}
+
+	/** Append a confirmed answer once. Never invoke a command, steer or request another model turn. */
+	recordBtwAnswer(key: string, text: string): boolean {
+		if (this.isSessionTransitioning || this.#isDisposed || !text.trim() || this.hasBtwAnswer(key)) return false;
+		const row: CustomMessage = {
+			role: "custom",
+			customType: BTW_INJECT_MESSAGE_TYPE,
+			details: { btwTurn: key },
+			display: true,
+			attribution: "user",
+			timestamp: Date.now(),
+			content: this.#providerBoundary.obfuscateText(text) ?? text,
+		};
+		if (this.isStreaming) this.#pendingExcludedRows.push(row);
+		else this.#recordWithoutTurn([row]);
+		return true;
+	}
+
+	/** Draw and save the rows that a live run queued without triggering another turn (see {@link #pendingExcludedRows}). */
 	#flushExcludedRows(): void {
 		if (this.#pendingExcludedRows.length === 0) return;
 		const connected = this.#unsubscribeAgent !== undefined;
@@ -2256,7 +2289,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				row.details,
 				row.attribution,
 				row.timestamp,
-				true,
+				row.excludeFromContext,
 			);
 		}
 	}

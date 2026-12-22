@@ -8143,6 +8143,9 @@ export class InteractiveMode implements InteractiveModeContext {
 		return this.#inputController.handleImagePaste();
 	}
 
+	prepareBtwDraft(value: string): Promise<{ question: string; images: ImageContent[] } | undefined> {
+		return this.#inputController.prepareBtwDraft(value);
+	}
 	handleImagePathPaste(path: string): Promise<void> {
 		return this.#inputController.handleImagePathPaste(path);
 	}

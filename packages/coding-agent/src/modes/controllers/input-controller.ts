@@ -922,6 +922,51 @@ export class InputController {
 	}
 
 	/** Editor actions outside the status bar. */
+	/** Prepare an independent topic's submission without routing any part to the main composer. */
+	prepareBtwDraft(value: string): Promise<{ question: string; images: ImageContent[] } | undefined> {
+		return this.#duringProtectedPaste(async () => {
+			const session = this.ctx.viewSession;
+			const id = session.sessionId;
+			const { parts } = JSON.parse(value);
+			if (
+				!Array.isArray(parts) ||
+				!parts.length ||
+				parts.some(
+					part => typeof part?.text !== "string" || !["text", "attachment", "image", "file"].includes(part.kind),
+				)
+			)
+				return;
+			const images: ImageContent[] = [];
+			let question = "";
+			for (const { kind, text } of parts) {
+				if (this.ctx.viewSession !== session || id !== session.sessionId) return;
+				if (kind === "image") {
+					if (!session.model?.input.includes("image")) throw new Error("Model does not accept images");
+					const image = await loadImageInput({
+						path: text,
+						cwd: this.ctx.sessionManager.getCwd(),
+						autoResize: false,
+					});
+					if (!image) throw new Error("Unsupported image");
+					images.push({ type: "image", data: image.data, mimeType: image.mimeType });
+					continue;
+				}
+				const spans = isSecretsPasteEnabled(cfgSecretsEnabled.get(this.ctx.settings))
+					? detectPastedSecrets(text)
+					: [];
+				const rich = spans.length ? await this.#namePastedSecrets(text, spans) : text;
+				if (this.ctx.viewSession !== session || id !== session.sessionId) return;
+				if (kind === "file" && typeof rich === "string")
+					await this.#attachPasteAsFile(rich, rich.split("\n").length, ref => {
+						question += ref;
+					});
+				else question += richTextToLlmText(rich, { obfuscator: this.ctx.session.obfuscator });
+			}
+			if (this.ctx.viewSession !== session || id !== session.sessionId) return;
+			return { question: question || (images.length ? "[Image]" : ""), images };
+		});
+	}
+
 	/** A rich client can request an existing paste operation on an exact revision and range. */
 	async #pasteRange(value: string): Promise<void> {
 		const request = JSON.parse(value) as {
@@ -938,15 +983,22 @@ export class InputController {
 			composer.text() !== before ||
 			!Number.isSafeInteger(from) ||
 			!Number.isSafeInteger(to) ||
-			from < 0 || from > to || to > before.length ||
-			!Array.isArray(parts) || !parts.length ||
-			parts.some(part => typeof part.text !== "string" || !["text", "attachment", "image", "file"].includes(part.kind))
-		) return;
+			from < 0 ||
+			from > to ||
+			to > before.length ||
+			!Array.isArray(parts) ||
+			!parts.length ||
+			parts.some(
+				part => typeof part.text !== "string" || !["text", "attachment", "image", "file"].includes(part.kind),
+			)
+		)
+			return;
 		let expected = before;
 		for (const [index, { kind, text }] of parts.entries()) {
-			const spans = kind !== "image" && isSecretsPasteEnabled(cfgSecretsEnabled.get(this.ctx.settings))
-				? detectPastedSecrets(text)
-				: [];
+			const spans =
+				kind !== "image" && isSecretsPasteEnabled(cfgSecretsEnabled.get(this.ctx.settings))
+					? detectPastedSecrets(text)
+					: [];
 			const rich = spans.length ? await this.#namePastedSecrets(text, spans) : text;
 			if (session.sessionId !== sessionId || composer.text() !== expected) return;
 			if (index === 0) {
@@ -954,7 +1006,8 @@ export class InputController {
 				if (composer.field.fieldSelection) composer.field.fieldSelection.anchor = from;
 			}
 			if (kind === "image") await this.handleImagePathPaste(text);
-			else if (kind === "file" && typeof rich === "string") await this.#attachPasteAsFile(rich, rich.split("\n").length);
+			else if (kind === "file" && typeof rich === "string")
+				await this.#attachPasteAsFile(rich, rich.split("\n").length);
 			else if (kind === "attachment" || kind === "file") composer.insertTextAttachment(rich);
 			else if (typeof rich === "string") composer.insertText(rich);
 			else composer.insertRichText(rich);
@@ -4067,7 +4120,7 @@ export class InputController {
 	 * leaking a raw temp path. Falls back to an inline text chip when the write fails, so the
 	 * content is never lost.
 	 */
-	async #attachPasteAsFile(text: string, lineCount: number): Promise<void> {
+	async #attachPasteAsFile(text: string, lineCount: number, detached?: (ref: string) => void): Promise<void> {
 		try {
 			// Mirror the exact mapping the read tool's local:// resolver uses so a later
 			// `read local://paste-N.md` lands on the file written here.
@@ -4083,9 +4136,11 @@ export class InputController {
 				filePath = path.join(localRoot, name);
 			} while (await Bun.file(filePath).exists());
 			await Bun.write(filePath, text);
+			if (detached) return detached(`local://${name} `);
 			this.ctx.composer.insertText(`local://${name} `);
 			this.ctx.showStatus(`Saved ${lineCount} pasted lines to local://${name}`);
 		} catch (error) {
+			if (detached) throw error;
 			logger.warn("failed to save large paste to file", {
 				error: error instanceof Error ? error.message : String(error),
 			});

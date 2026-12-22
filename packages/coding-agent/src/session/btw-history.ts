@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { type } from "@oh-my-pi/omptype";
-import { type BtwHistoryRecord, type BtwHistoryTurn, getBtwLatestTurn } from "./btw-history-model";
+import { type BtwHistoryRecord, type BtwHistoryTurn, getBtwLatestTurn, getBtwTurnKey } from "./btw-history-model";
 import { acquireFileLock, type FileLockHandle, isEnoent, logger, toError } from "@oh-my-pi/pi-utils";
 import { writeFileAtomically } from "../utils/atomic-file";
 import { BTW_HISTORY_DIR } from "./artifacts-dir-entries";
@@ -171,6 +171,41 @@ export class BtwHistoryStore {
 
 	getRecords(): readonly BtwHistoryRecord[] {
 		return this.#snapshot;
+	}
+
+	/** Delete only the settled revision the user selected, behind outstanding checkpoints. */
+	removeFinished(record: BtwHistoryRecord): Promise<void> {
+		const { id } = record;
+		const write = this.#pending.then(async () => {
+			if (this.#writeError) throw this.#writeError;
+			const saved = this.#records.get(id);
+			if (
+				!saved ||
+				getBtwLatestTurn(saved).status === "running" ||
+				getBtwTurnKey(saved) !== getBtwTurnKey(record) ||
+				getBtwLatestTurn(saved).updatedAt !== getBtwLatestTurn(record).updatedAt
+			)
+				throw new BtwHistoryConflictError(id);
+			if (this.#directory) {
+				const file = path.join(this.#directory, recordFileName(id));
+				const lock = await acquireFileLock(file);
+				try {
+					const current = await readRecord(file);
+					if (!current || current.revision !== this.#revisions.get(id)) throw new BtwHistoryConflictError(id);
+					await fs.unlink(file);
+					await fs
+						.rm(path.join(this.#directory, titleFileName(id)), { force: true })
+						.catch(error => logger.warn("Could not remove obsolete BTW title", { error }));
+				} finally {
+					lock.release();
+				}
+			}
+			this.#records.delete(id);
+			this.#revisions.delete(id);
+			this.#refreshSnapshot();
+		});
+		this.#pending = write.catch(() => {});
+		return write;
 	}
 
 	upsert(record: BtwHistoryRecord): Promise<void> {

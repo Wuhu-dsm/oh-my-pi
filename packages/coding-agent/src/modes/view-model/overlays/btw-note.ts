@@ -15,7 +15,12 @@ export type BtwNoteAction =
 	| "btw-steer"
 	| "btw-branch"
 	| "btw-stop"
-	| "btw-history";
+	| "btw-history"
+	| "btw-open"
+	| "btw-follow"
+	| "btw-retry"
+	| "btw-delete"
+	| "btw-transfer";
 
 /** The controller behind a note: its menu, its `<inject>` blocks, and what its presses do. */
 export interface BtwNoteHost {
@@ -26,5 +31,5 @@ export interface BtwNoteHost {
 	/** Whether "Steer with this" can send the topic's conversation to the main session now. */
 	canSteer(record: BtwHistoryRecord): boolean;
 	/** A click on the note's head, its folded line or its tools, or a chosen menu entry. */
-	run(record: BtwHistoryRecord, action: BtwNoteAction): void;
+	run(record: BtwHistoryRecord, action: BtwNoteAction, value?: string): void;
 }

@@ -15,6 +15,7 @@ import {
 	getBtwCopyText,
 	getBtwLatestTurn,
 	getBtwTurns,
+	getBtwTurnKey,
 } from "../../../session/btw-history-model";
 import { BtwAnswerBody, topicSpans } from "./btw-answer";
 import { sanitizeDisplayText } from "../../../extensibility/inventory/display-text";
@@ -73,11 +74,16 @@ const NOTE_ACTIONS: ReadonlySet<string> = new Set<BtwNoteAction>([
 	"btw-branch",
 	"btw-stop",
 	"btw-history",
+	"btw-open",
+	"btw-follow",
+	"btw-retry",
+	"btw-delete",
+	"btw-transfer",
 ]);
 
 export function BtwNote(props: BtwNoteProps): JSXNode {
-	const run = (action: string): void => {
-		if (NOTE_ACTIONS.has(action)) props.host.run(props.record(), action as BtwNoteAction);
+	const run = (action: string, event: { value?: string }): void => {
+		if (NOTE_ACTIONS.has(action)) props.host.run(props.record(), action as BtwNoteAction, event.value);
 	};
 	return () => {
 		const record = props.record();
@@ -91,6 +97,8 @@ export function BtwNote(props: BtwNoteProps): JSXNode {
 			if (folded) {
 				return (
 					<row
+						key={getBtwTurnKey(record)}
+						propRef={record.id}
 						role="omp.btw.note.folded"
 						align="center"
 						gap="sm"
@@ -115,6 +123,8 @@ export function BtwNote(props: BtwNoteProps): JSXNode {
 			);
 			return (
 				<col
+					key={getBtwTurnKey(record)}
+					propRef={record.id}
 					role={active ? "omp.btw.note.active" : "omp.btw.note"}
 					gap="sm"
 					actions={active ? { menu, hold: menu, outside: "btw-blur" } : { menu, hold: menu }}

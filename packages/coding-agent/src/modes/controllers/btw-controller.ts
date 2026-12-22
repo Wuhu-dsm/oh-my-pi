@@ -1,3 +1,4 @@
+import { sanitizeDisplayText } from "../../extensibility/inventory/display-text";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, ImageContent, Message } from "@oh-my-pi/pi-ai";
 import { jsx, type JSXNode, type KeyEvent, type PasteEvent, type Signal, signal, untrack } from "@oh-my-pi/pi-tui";
@@ -193,7 +194,7 @@ export class BtwController {
 		menu: (record, folded) => this.#noteMenu(record, folded),
 		injectState: (record, turnIndex) => this.#noteInjectState(record, turnIndex),
 		canSteer: record => this.#canSteer(record),
-		run: (record, action) => this.#runNoteAction(record, action),
+		run: (record, action, value) => this.#runNoteAction(record, action, value),
 	};
 	readonly #writes = new Set<Promise<boolean>>();
 	readonly #failedWrites = new Map<BtwRequest, Error>();
@@ -1095,6 +1096,7 @@ export class BtwController {
 		images?: ImageContent[],
 		title?: string,
 		spanTurn?: { span: BtwSpan; message: BtwSpanMessage },
+		retry?: BtwHistoryRecord,
 	): Promise<boolean> {
 		if (signal?.aborted) return false;
 		// A span turn that cannot start says nothing: its message still reaches main the usual way.
@@ -1145,8 +1147,20 @@ export class BtwController {
 			if (!previous) this.#historyOverlay?.close();
 			this.#activeRequest?.panel.close();
 			const leafId = this.#sessionManager.getLeafId();
+			const next = beginBtwTurn(trimmedQuestion, leafId, previous, images, title);
+			if (retry) {
+				if (
+					!previous ||
+					getBtwTurnKey(previous) !== getBtwTurnKey(retry) ||
+					!["error", "cancelled", "interrupted"].includes(getBtwLatestTurn(previous).status)
+				)
+					return false;
+				// Preserve the fresh transport lineage but omit the failed attempt from replay.
+				next.history = next.history?.slice(0, -1);
+				next.record = patchLatestBtwTurn(previous, { ...getBtwLatestTurn(next.record), error: undefined });
+			}
 			const request: BtwRequest = {
-				...beginBtwTurn(trimmedQuestion, leafId, previous, images, title),
+				...next,
 				panel: new BtwPanelState(title),
 				abortController: new AbortController(),
 				question: trimmedQuestion,
@@ -1511,10 +1525,56 @@ export class BtwController {
 		);
 	}
 
+	#transferText(record: BtwHistoryRecord): string | undefined {
+		const latest = getBtwLatestTurn(record);
+		if (
+			latest.status !== "complete" ||
+			this.ctx.focusedAgentId ||
+			this.ctx.collabGuest ||
+			this.ctx.session.hasBtwAnswer(getBtwTurnKey(record))
+		)
+			return;
+		return getBtwRecordInject(record) ?? sanitizeDisplayText(latest.answer).trim();
+	}
+
+	async #deleteNote(record: BtwHistoryRecord): Promise<void> {
+		const store = this.#store;
+		if (!store || this.#busy() || isRunning(record)) return;
+		this.#starting = true;
+		try {
+			await this.flush();
+			if (store !== this.#store) return;
+			await store.removeFinished(record);
+			if (store !== this.#store) return;
+			if (this.#activeRequest?.record.id === record.id) {
+				this.#activeRequest.panel.close();
+				this.#activeRequest = undefined;
+			}
+			const note = this.#notes.get(record.id);
+			if (note?.block) this.ctx.shell.transcript.remove(note.block);
+			if (this.#latestEntry.peek() === note) this.#latestEntry.set(undefined);
+			this.#notes.delete(record.id);
+			if (this.#focus.peek() === record.id) this.#focus.set(undefined);
+			this.#refreshHistory();
+		} catch (error) {
+			this.#error(error);
+		} finally {
+			this.#starting = false;
+		}
+	}
+
 	/** A note's right-click entries: what can be done with its topic now; a press re-checks. */
 	#noteMenu(record: BtwHistoryRecord, folded: boolean): TspMenuEntry[] {
 		const entries: TspMenuEntry[] = [];
 		const status = getBtwLatestTurn(record).status;
+		if (folded) entries.push({ id: "btw-open", label: "Open without focusing composer" });
+		if (status !== "running") {
+			entries.push({ id: "btw-follow", label: "Ask in this topic" });
+			if (status !== "complete") entries.push({ id: "btw-retry", label: "Retry answer" });
+			const preview = this.#transferText(record);
+			if (preview) entries.push({ id: "btw-transfer", label: "Append answer to chat", detail: preview });
+			entries.push({ id: "btw-delete", label: "Delete topic", danger: true });
+		}
 		if (status !== "running" && this.#focus.peek() !== record.id)
 			entries.push({ id: "btw-reply", label: "Follow up", icon: "corner-down-right" });
 		if (this.#canSteer(record)) entries.push({ id: "btw-steer", label: "Steer with this", icon: "send" });
@@ -1543,9 +1603,54 @@ export class BtwController {
 		return request?.record.id === record.id && request.injectEnabled ? "pending" : undefined;
 	}
 
-	#runNoteAction(record: BtwHistoryRecord, action: BtwNoteAction): void {
+	#runNoteAction(record: BtwHistoryRecord, action: BtwNoteAction, value?: string): void {
+		const note = this.#notes.get(record.id);
+		if (!note || note.record.peek() !== record) return;
 		const focused = this.#focus.peek() === record.id;
 		switch (action) {
+			case "btw-open":
+				note.folded.set(false);
+				return;
+			case "btw-follow":
+				if (value && !isRunning(record) && !this.#busy()) {
+					const generation = this.#generation;
+					void this.ctx.prepareBtwDraft(value).then(draft => {
+						if (!draft || generation !== this.#generation || this.#notes.get(record.id)?.record.peek() !== record)
+							return;
+						void this.startFollowUp(record.id, draft.question, undefined, draft.images);
+					});
+				}
+				return;
+			case "btw-retry": {
+				const turn = getBtwLatestTurn(record);
+				if (turn.status !== "complete" && turn.status !== "running")
+					void this.#start(
+						turn.question,
+						record.id,
+						undefined,
+						turn.images?.slice(),
+						undefined,
+						undefined,
+						record,
+					);
+				return;
+			}
+			case "btw-delete":
+				if (value === record.id) void this.#deleteNote(record);
+				return;
+			case "btw-transfer":
+				if (
+					value &&
+					!this.#busy() &&
+					value === this.#transferText(record) &&
+					this.ctx.session.recordBtwAnswer(getBtwTurnKey(record), value)
+				) {
+					this.#steers.set(getBtwTurnKey(record), "sent");
+					this.#injects.set(getBtwTurnKey(record), "sent");
+					note.revision.set(note.revision.peek() + 1);
+					this.#refreshHistory();
+				}
+				return;
 			case "btw-focus":
 				this.#focus.set(focused ? undefined : record.id);
 				return;
