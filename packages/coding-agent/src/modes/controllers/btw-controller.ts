@@ -1157,7 +1157,8 @@ export class BtwController {
 					return false;
 				// Preserve the fresh transport lineage but omit the failed attempt from replay.
 				next.history = next.history?.slice(0, -1);
-				next.record = patchLatestBtwTurn(previous, { ...getBtwLatestTurn(next.record), error: undefined });
+				next.record = patchLatestBtwTurn(previous, getBtwLatestTurn(next.record));
+				delete getBtwLatestTurn(next.record).error;
 			}
 			const request: BtwRequest = {
 				...next,
