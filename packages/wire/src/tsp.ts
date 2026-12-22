@@ -413,6 +413,8 @@ export interface TspRowProps {
 	tool?: string;
 	/** On a composer's bar (`omp.composer.bar`): which of the terminal's own chips it shows; absent: all of them. */
 	hostChips?: readonly TspHostChip[];
+	/** On omp.composer.model, whether the active model accepts image inputs. */
+	acceptsImages?: boolean;
 }
 export interface TspCardProps {
 	/** Header content, inline. */

@@ -32,6 +32,8 @@ export interface StatusModel {
 	readonly provider?: string;
 	/** The model accepts a thinking level. */
 	readonly thinking: boolean;
+	/** Whether the model accepts image inputs. */
+	readonly acceptsImages?: boolean;
 	readonly contextWindow?: number;
 }
 
@@ -42,6 +44,7 @@ export function statusModel(model: Model): StatusModel {
 		...(model.name ? { name: model.name } : {}),
 		...(model.provider ? { provider: model.provider } : {}),
 		thinking: model.thinking !== undefined,
+		acceptsImages: model.input?.includes("image"),
 		...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
 	};
 }

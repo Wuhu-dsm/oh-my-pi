@@ -432,6 +432,7 @@ export class AppFrame {
 				<row
 					key="model"
 					role="omp.composer.model"
+					acceptsImages={() => (this.#barLive() ? view.facts().model?.acceptsImages : undefined)}
 					align="center"
 					gap="xs"
 					tone={facts.modelTone}
