@@ -1624,7 +1624,7 @@ export const cfgSpellingAutocomplete = register({
 export const cfgComposerPredictions = register({
 	id: "composer.predictions",
 	type: "boolean",
-	default: true,
+	default: process.env.OMP_DISABLE_DEFAULT_PREDICTIONS !== "1",
 	ui: {
 		tab: "interaction",
 		group: "Input",
