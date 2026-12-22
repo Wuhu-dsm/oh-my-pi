@@ -14286,9 +14286,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * {@link removeQueuedMessage}; agent-attributed handoffs are never promoted. A missing
 	 * or already delivered target changes nothing; repeated calls may promote duplicates.
 	 */
-	promoteQueuedMessage(text: string): boolean {
+	promoteQueuedMessage(text: string | AgentMessage): boolean {
 		const followUp = this.agent.peekFollowUpQueue();
-		const index = this.#findQueuedUserMessage(followUp, text);
+		const index = typeof text === "string" ? this.#findQueuedUserMessage(followUp, text) : followUp.indexOf(text);
+		if (index >= 0 && !isUserAuthoredQueuedMessage(followUp[index])) return false;
 		if (index < 0) return false;
 
 		const promoted = followUp.slice(this.#queuedUserGroupStart(followUp, index), index + 1);
@@ -14304,6 +14305,44 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.agent.moveFollowUpsToSteering(this.#withoutQueuedUserMessage(followUp, index), promoted);
 		this.#allowQueuedMessageDrainRetry();
 		this.#scheduleIdleQueueDrain();
+		return true;
+	}
+
+	/** Move a still-pending user steer and its companions back behind the yield in one change. */
+	deferQueuedMessage(message: AgentMessage): boolean {
+		const steering = this.agent.peekSteeringQueue();
+		const index = steering.indexOf(message);
+		if (index < 0 || !isUserAuthoredQueuedMessage(message)) return false;
+		const group = steering.slice(this.#queuedUserGroupStart(steering, index), index + 1);
+		if (message.role === "user") delete message.steering;
+		this.agent.replaceQueues(this.#withoutQueuedUserMessage(steering, index), [...this.agent.peekFollowUpQueue(), ...group]);
+		this.#allowQueuedMessageDrainRetry();
+		this.#scheduleIdleQueueDrain();
+		return true;
+	}
+
+	/** Expose only the editable text. Rich submissions must round-trip through the composer. */
+	queuedCaption(message: AgentMessage): string | undefined {
+		if (message.role !== "user" || !isUserAuthoredQueuedMessage(message)) return;
+		const parts = queueChipRichText(message);
+		if (parts.some(part => typeof part !== "string" && part.type !== "image")) return;
+		return parts.filter(part => typeof part === "string").join("").trim();
+	}
+
+	/** Keep the existing image bindings, source notices and message identity. Never rerun a command. */
+	editQueuedCaption(message: AgentMessage, queue: "steering" | "followUp", text: string): boolean {
+		const pending = queue === "steering" ? this.agent.peekSteeringQueue() : this.agent.peekFollowUpQueue();
+		if (!pending.includes(message) || message.role !== "user" || this.queuedCaption(message) === undefined) return false;
+		const atoms = queueChipRichText(message).filter(part => typeof part !== "string");
+		if (!text.trim() && !atoms.length) return false;
+		const plain = this.#providerBoundary.obfuscateText(text) ?? text;
+		const parts: RichTextPart[] = [plain, ...atoms];
+		const display = richTextToPlainCopy(parts);
+		const content = typeof message.content === "string" ? [] : message.content.filter(part => part.type !== "text");
+		message.content = [{ type: "text", text: display }, ...content];
+		message.richText = parts;
+		this.#queuedMessageRawText.set(message, plain);
+		this.agent.replaceQueue(queue, pending);
 		return true;
 	}
 
@@ -14342,12 +14381,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * Used by dequeue keybinding to restore messages to editor one at a time.
 	 * Steps over agent-authored queued messages (advisor cards, hidden/internal steers).
 	 */
-	popLastQueuedMessage(): DequeuedMessage | undefined {
+	popLastQueuedMessage(target?: AgentMessage): DequeuedMessage | undefined {
 		const steering = this.agent.peekSteeringQueue();
 		const followUp = this.agent.peekFollowUpQueue();
 		const lastUserIndex = (queue: readonly AgentMessage[]): number => {
 			for (let i = queue.length - 1; i >= 0; i--) {
-				if (isUserAuthoredQueuedMessage(queue[i])) return i;
+				if ((!target || queue[i] === target) && isUserAuthoredQueuedMessage(queue[i])) return i;
 			}
 			return -1;
 		};

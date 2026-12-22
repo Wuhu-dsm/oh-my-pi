@@ -6,7 +6,7 @@
  * - Natively (role `omp.queue`): a stack of pills, one per message: a `send`
  *   icon for a steering message or a `clock` icon for one waiting for the
  *   yield (role `omp.queue.icon.<kind>`) and the text on one line; the first
- *   pill also holds the Edit control (`omp.queue.edit`), whose click sends
+ *   pill without targeted actions also holds the Edit control (`omp.queue.edit`), whose click sends
  *   `queue.edit` — answered like the dequeue key (the last queued message goes
  *   back into the editor).
  * - In a text terminal (`src/ui/styles/dock/queue.ts`): a blank row, then per
@@ -25,6 +25,15 @@ export interface QueuedMessageGroup {
 	/** Which queue the messages wait in; picks the heading and the native icon. */
 	readonly kind: "steering" | "follow-up";
 	readonly messages: readonly RichText[];
+	/** Align with messages. A claimed entry has no target. */
+	readonly targets?: readonly (QueueTarget | undefined)[];
+}
+
+export interface QueueTarget {
+	readonly id: string;
+	readonly caption?: string;
+	readonly image: boolean;
+	act(action: string, value?: string): void;
 }
 
 /** The heading of each kind of group. */
@@ -57,16 +66,37 @@ export function QueuedMessages(props: { readonly model: QueueModel }): JSXNode {
 			const label = QUEUE_LABEL[group.kind];
 			group.messages.forEach((message, index) => {
 				const spans = richTextToSpans(message, lines);
-				const first = pills.length === 0;
+				const target = group.targets?.[index];
+				const first = pills.length === 0 && !group.targets;
 				pills.push(
-					<row key={`${label}/${index}`} role="omp.queue.item" align="center" gap="sm" title={label}>
+					<row
+						key={`${label}/${target?.id ?? index}`}
+						role="omp.queue.item"
+						propRef={target?.id}
+						align="center"
+						gap="sm"
+						title={label}
+						actions={target && {
+							menu: [
+								group.kind === "steering"
+									? { id: "queue.defer", label: "Send after yield" }
+									: { id: "queue.promote", label: "Steer now" },
+								{ id: "queue.restore", label: "Restore to editor" },
+								...(target.caption === undefined ? [] : [{ id: "queue.caption", label: "Edit text" }]),
+								{ id: "queue.withdraw", label: "Withdraw", danger: true },
+							],
+						}}
+						onAction={target && ((act, event) => target.act(act, event.value))}
+					>
 						<icon
 							key="icon"
 							name={group.kind === "steering" ? "send" : "clock"}
 							role={`omp.queue.icon.${group.kind}`}
 						/>
+						{target?.image && <icon key="image" name="image" role="omp.queue.image" />}
 						<text
 							key="text"
+							title={target?.caption}
 							{...(spans.some(span => span.s || span.href)
 								? { spans }
 								: { text: spans.map(span => span.t).join("") })}

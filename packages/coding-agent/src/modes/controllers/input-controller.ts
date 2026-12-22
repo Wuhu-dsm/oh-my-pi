@@ -1,6 +1,6 @@
 import * as os from "node:os";
 import * as path from "node:path";
-import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import { type AgentMessage, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { AudioContent, ImageContent } from "@oh-my-pi/pi-ai";
 import { createRoot, effect, type KeyEvent, type PasteEvent, type UiNode, untrack } from "@oh-my-pi/pi-tui";
 import type { InputEvent } from "@oh-my-pi/pi-tui/driver/index";
@@ -2534,8 +2534,8 @@ export class InputController {
 			.finally(() => clearInterval(suspendKeepalive));
 	}
 
-	handleDequeue(): void {
-		const popped = this.#popLastQueuedMessage();
+	handleDequeue(target?: AgentMessage): void {
+		const popped = target ? this.ctx.session.popLastQueuedMessage(target) : this.#popLastQueuedMessage();
 		if (!popped) {
 			this.ctx.showStatus("No queued messages to restore");
 			return;

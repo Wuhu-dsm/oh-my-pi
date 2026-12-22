@@ -50,7 +50,8 @@ import {
 import { executeBuiltinSlashCommand, lookupBuiltinSlashCommand } from "../../slash-commands/builtin-registry";
 import { parseSlashCommand } from "../../slash-commands/helpers/parse";
 import { STEP_SUMMARY_PURPOSE, stepSummariesFromUsage } from "../../step-summary/step-summarizer";
-import type { QueuedMessageGroup } from "../../ui/dock/queue";
+import { isUserAuthoredQueuedMessage, toRestoredQueuedMessage } from "../../session/queued-messages";
+import type { QueuedMessageGroup, QueueTarget } from "../../ui/dock/queue";
 import type { Shell, TranscriptBlock } from "../../ui/shell";
 import { SpokenTurnBlock } from "../../ui/transcript/messages/frame";
 import { NoticeLine, StatusBlock, StatusNotice, StrippedToolCalls } from "../../ui/transcript/messages/notices";
@@ -1578,6 +1579,54 @@ export class UiHelpers {
 		this.ctx.present(() => jsx(UpdateNotice, { version: newVersion }));
 	}
 
+	// Process-local mount identity only. Delivery, membership and attachments stay on AgentSession.
+	readonly #queueIds = new WeakMap<AgentMessage, string>();
+	#queueSeq = 0;
+
+	#queueTargets(queue: "steering" | "followUp", length: number): (QueueTarget | undefined)[] | undefined {
+		const session = this.ctx.session;
+		if (this.ctx.viewSession !== session) return;
+		const pending = () => queue === "steering" ? session.agent.peekSteeringQueue() : session.agent.peekFollowUpQueue();
+		const messages = pending().filter(isUserAuthoredQueuedMessage);
+		// Display includes a prefix of live-steered/delivering entries that cannot be edited.
+		const targets: (QueueTarget | undefined)[] = Array.from({ length: length - messages.length });
+		for (const message of messages) {
+			let id = this.#queueIds.get(message);
+			if (!id) {
+				id = `q${++this.#queueSeq}`;
+				this.#queueIds.set(message, id);
+			}
+			const entry = toRestoredQueuedMessage(message);
+			const caption = session.queuedCaption(message);
+			targets.push({
+				id, caption, image: !!entry.images?.length,
+				act: (action, value) => {
+					if (session !== this.ctx.viewSession || !pending().includes(message)) return;
+					if (action === "queue.promote" && queue === "followUp") session.promoteQueuedMessage(message);
+					if (action === "queue.defer" && queue === "steering") session.deferQueuedMessage(message);
+					if (action === "queue.restore") this.ctx.handleDequeue(message);
+					if (action !== "queue.withdraw" && action !== "queue.caption") return;
+					if (action === "queue.caption") {
+						if (typeof value !== "string" || caption !== session.queuedCaption(message)) return;
+						if (!session.editQueuedCaption(message, queue, value)) return;
+					} else if (!session.withdrawQueuedMessage(message)) return;
+					const signature = `${entry.text}\u0000${entry.images?.length ?? 0}`;
+					const remaining = [...session.agent.peekSteeringQueue(), ...session.agent.peekFollowUpQueue()];
+					if (!remaining.filter(isUserAuthoredQueuedMessage).some(other => {
+						const restored = toRestoredQueuedMessage(other);
+						return restored.text === entry.text && (restored.images?.length ?? 0) === (entry.images?.length ?? 0);
+					})) this.ctx.locallySubmittedUserSignatures.delete(signature);
+					if (action === "queue.caption") {
+						const edited = toRestoredQueuedMessage(message);
+						this.ctx.recordLocalSubmission(edited.text, edited.images?.length, edited.richText);
+					}
+					this.ctx.updatePendingMessagesDisplay();
+				},
+			});
+		}
+		return targets;
+	}
+
 	/** Feed the queued-message band: the session's steering and follow-ups, plus the compaction queue. */
 	updatePendingMessagesDisplay(): void {
 		const queued: QueueSnapshot = this.ctx.viewSession.getQueuedMessages();
@@ -1597,8 +1646,8 @@ export class UiHelpers {
 		queue.dequeueKey.set(this.ctx.keybindings.keysFor("app.message.dequeue")[0] ?? "alt+up");
 		queue.onEdit = () => this.ctx.handleDequeue();
 		const groups: QueuedMessageGroup[] = [
-			{ kind: "steering", messages: steeringMessages ?? steering },
-			{ kind: "follow-up", messages: followUpMessages ?? followUp },
+			{ kind: "steering", messages: steeringMessages ?? steering, targets: this.#queueTargets("steering", steering.length) },
+			{ kind: "follow-up", messages: followUpMessages ?? followUp, targets: this.#queueTargets("followUp", followUp.length) },
 		];
 		queue.groups.set(groups.filter(group => group.messages.length > 0));
 	}
