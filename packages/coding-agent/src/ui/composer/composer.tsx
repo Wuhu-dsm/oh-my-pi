@@ -2516,6 +2516,18 @@ export class Composer {
 		const from = intoSigil ? 0 : typed ? this.#settleSpace(event.text, event.from) : event.from;
 		if (from === undefined) return false;
 		const to = intoSigil ? Math.max(event.to, sigil) : event.to;
+		// Report a typed divergence against the original word, before the edit changes its query.
+		if (!event.paste && from === to && from === this.#cursor() && event.text && this.#words.peek()) {
+			const word = untrack(this.#shownWord);
+			if (word && untrack(this.#ghost) === word) {
+				const typedText = event.text.toLocaleLowerCase();
+				const suffix = word.toLocaleLowerCase();
+				const at = this.#wordQuery();
+				if (at && !suffix.startsWith(typedText) && !typedText.startsWith(suffix)) {
+					this.#words.peek()?.wordCompletionFeedback(at.lines, at.line, at.col, word, false);
+				}
+			}
+		}
 		const force = this.#forceFiles;
 		const previous = event.from === this.#cursor() ? this.#completion.peek() : null;
 		this.#change(from, to, event.text, event.cursor - event.from + from, typed ? "type" : "edit");
