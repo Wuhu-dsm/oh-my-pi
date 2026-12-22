@@ -14315,7 +14315,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (index < 0 || !isUserAuthoredQueuedMessage(message)) return false;
 		const group = steering.slice(this.#queuedUserGroupStart(steering, index), index + 1);
 		if (message.role === "user") delete message.steering;
-		this.agent.replaceQueues(this.#withoutQueuedUserMessage(steering, index), [...this.agent.peekFollowUpQueue(), ...group]);
+		this.agent.replaceQueues(this.#withoutQueuedUserMessage(steering, index), [
+			...this.agent.peekFollowUpQueue(),
+			...group,
+		]);
 		this.#allowQueuedMessageDrainRetry();
 		this.#scheduleIdleQueueDrain();
 		return true;
@@ -14326,13 +14329,17 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (message.role !== "user" || !isUserAuthoredQueuedMessage(message)) return;
 		const parts = queueChipRichText(message);
 		if (parts.some(part => typeof part !== "string" && part.type !== "image")) return;
-		return parts.filter(part => typeof part === "string").join("").trim();
+		return parts
+			.filter(part => typeof part === "string")
+			.join("")
+			.trim();
 	}
 
 	/** Keep the existing image bindings, source notices and message identity. Never rerun a command. */
 	editQueuedCaption(message: AgentMessage, queue: "steering" | "followUp", text: string): boolean {
 		const pending = queue === "steering" ? this.agent.peekSteeringQueue() : this.agent.peekFollowUpQueue();
-		if (!pending.includes(message) || message.role !== "user" || this.queuedCaption(message) === undefined) return false;
+		if (!pending.includes(message) || message.role !== "user" || this.queuedCaption(message) === undefined)
+			return false;
 		const atoms = queueChipRichText(message).filter(part => typeof part !== "string");
 		if (!text.trim() && !atoms.length) return false;
 		const plain = this.#providerBoundary.obfuscateText(text) ?? text;

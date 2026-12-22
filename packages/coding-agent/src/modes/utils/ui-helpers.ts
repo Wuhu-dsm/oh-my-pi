@@ -51,6 +51,7 @@ import { executeBuiltinSlashCommand, lookupBuiltinSlashCommand } from "../../sla
 import { parseSlashCommand } from "../../slash-commands/helpers/parse";
 import { STEP_SUMMARY_PURPOSE, stepSummariesFromUsage } from "../../step-summary/step-summarizer";
 import { isUserAuthoredQueuedMessage, toRestoredQueuedMessage } from "../../session/queued-messages";
+import { imageBlob } from "../../ui/transcript/messages/image";
 import type { QueuedMessageGroup, QueueTarget } from "../../ui/dock/queue";
 import type { Shell, TranscriptBlock } from "../../ui/shell";
 import { SpokenTurnBlock } from "../../ui/transcript/messages/frame";
@@ -1586,7 +1587,8 @@ export class UiHelpers {
 	#queueTargets(queue: "steering" | "followUp", length: number): (QueueTarget | undefined)[] | undefined {
 		const session = this.ctx.session;
 		if (this.ctx.viewSession !== session) return;
-		const pending = () => queue === "steering" ? session.agent.peekSteeringQueue() : session.agent.peekFollowUpQueue();
+		const pending = () =>
+			queue === "steering" ? session.agent.peekSteeringQueue() : session.agent.peekFollowUpQueue();
 		const messages = pending().filter(isUserAuthoredQueuedMessage);
 		// Display includes a prefix of live-steered/delivering entries that cannot be edited.
 		const targets: (QueueTarget | undefined)[] = Array.from({ length: length - messages.length });
@@ -1599,7 +1601,9 @@ export class UiHelpers {
 			const entry = toRestoredQueuedMessage(message);
 			const caption = session.queuedCaption(message);
 			targets.push({
-				id, caption, image: !!entry.images?.length,
+				id,
+				caption,
+				image: entry.images?.[0] && imageBlob(entry.images[0]),
 				act: (action, value) => {
 					if (session !== this.ctx.viewSession || !pending().includes(message)) return;
 					if (action === "queue.promote" && queue === "followUp") session.promoteQueuedMessage(message);
@@ -1612,13 +1616,18 @@ export class UiHelpers {
 					} else if (!session.withdrawQueuedMessage(message)) return;
 					const signature = `${entry.text}\u0000${entry.images?.length ?? 0}`;
 					const remaining = [...session.agent.peekSteeringQueue(), ...session.agent.peekFollowUpQueue()];
-					if (!remaining.filter(isUserAuthoredQueuedMessage).some(other => {
-						const restored = toRestoredQueuedMessage(other);
-						return restored.text === entry.text && (restored.images?.length ?? 0) === (entry.images?.length ?? 0);
-					})) this.ctx.locallySubmittedUserSignatures.delete(signature);
+					if (
+						!remaining.filter(isUserAuthoredQueuedMessage).some(other => {
+							const restored = toRestoredQueuedMessage(other);
+							return (
+								restored.text === entry.text && (restored.images?.length ?? 0) === (entry.images?.length ?? 0)
+							);
+						})
+					)
+						this.ctx.locallySubmittedUserSignatures.delete(signature);
 					if (action === "queue.caption") {
 						const edited = toRestoredQueuedMessage(message);
-						this.ctx.recordLocalSubmission(edited.text, edited.images?.length, edited.richText);
+						this.ctx.recordLocalSubmission(edited.text, edited.images?.length);
 					}
 					this.ctx.updatePendingMessagesDisplay();
 				},
@@ -1646,8 +1655,16 @@ export class UiHelpers {
 		queue.dequeueKey.set(this.ctx.keybindings.keysFor("app.message.dequeue")[0] ?? "alt+up");
 		queue.onEdit = () => this.ctx.handleDequeue();
 		const groups: QueuedMessageGroup[] = [
-			{ kind: "steering", messages: steeringMessages ?? steering, targets: this.#queueTargets("steering", steering.length) },
-			{ kind: "follow-up", messages: followUpMessages ?? followUp, targets: this.#queueTargets("followUp", followUp.length) },
+			{
+				kind: "steering",
+				messages: steeringMessages ?? steering,
+				targets: this.#queueTargets("steering", steering.length),
+			},
+			{
+				kind: "follow-up",
+				messages: followUpMessages ?? followUp,
+				targets: this.#queueTargets("followUp", followUp.length),
+			},
 		];
 		queue.groups.set(groups.filter(group => group.messages.length > 0));
 	}

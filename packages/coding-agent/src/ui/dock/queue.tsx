@@ -32,7 +32,7 @@ export interface QueuedMessageGroup {
 export interface QueueTarget {
 	readonly id: string;
 	readonly caption?: string;
-	readonly image: boolean;
+	readonly image?: string;
 	act(action: string, value?: string): void;
 }
 
@@ -76,16 +76,18 @@ export function QueuedMessages(props: { readonly model: QueueModel }): JSXNode {
 						align="center"
 						gap="sm"
 						title={label}
-						actions={target && {
-							menu: [
-								group.kind === "steering"
-									? { id: "queue.defer", label: "Send after yield" }
-									: { id: "queue.promote", label: "Steer now" },
-								{ id: "queue.restore", label: "Restore to editor" },
-								...(target.caption === undefined ? [] : [{ id: "queue.caption", label: "Edit text" }]),
-								{ id: "queue.withdraw", label: "Withdraw", danger: true },
-							],
-						}}
+						actions={
+							target && {
+								menu: [
+									group.kind === "steering"
+										? { id: "queue.defer", label: "Send after yield" }
+										: { id: "queue.promote", label: "Steer now" },
+									{ id: "queue.restore", label: "Restore to editor" },
+									...(target.caption === undefined ? [] : [{ id: "queue.caption", label: "Edit text" }]),
+									{ id: "queue.withdraw", label: "Withdraw", danger: true },
+								],
+							}
+						}
 						onAction={target && ((act, event) => target.act(act, event.value))}
 					>
 						<icon
@@ -93,7 +95,7 @@ export function QueuedMessages(props: { readonly model: QueueModel }): JSXNode {
 							name={group.kind === "steering" ? "send" : "clock"}
 							role={`omp.queue.icon.${group.kind}`}
 						/>
-						{target?.image && <icon key="image" name="image" role="omp.queue.image" />}
+						{target?.image && <image key="image" blob={target.image} role="omp.queue.image" alt="Image" w={27} />}
 						<text
 							key="text"
 							title={target?.caption}
