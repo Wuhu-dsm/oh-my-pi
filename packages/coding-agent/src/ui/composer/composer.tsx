@@ -237,6 +237,7 @@ export interface ComposerSlots {
 	/** The flexible status facts (a spacer keeps Send at the end without them). */
 	readonly extras?: JSXNode;
 	readonly usage?: JSXNode;
+	readonly approval?: JSXNode;
 	readonly dictation?: JSXNode;
 	/** The host's own chips the bar shows (`place`, `git`, `pull`); all of them when unset. */
 	readonly hostChips?: () => readonly TspHostChip[];
@@ -3559,6 +3560,7 @@ export class Composer {
 					{() => this.#slots().rate}
 					{() => this.#slots().extras ?? <row key="gap" grow={1} />}
 					{() => this.#slots().usage}
+					{() => this.#slots().approval}
 					{() => this.#slots().dictation}
 					{submitControl}
 				</row>

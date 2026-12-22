@@ -380,6 +380,8 @@ export type TspTrayMain = "idle" | "working" | "waiting";
 /** One of the terminal's own composer-bar chips: the working directory, the checkout, its pull request. */
 export type TspHostChip = "place" | "git" | "pull";
 export interface TspRowProps {
+	/** On omp.composer.approval: the effective mode is read-only. */
+	disabled?: boolean;
 	gap?: TspSpace;
 	align?: "start" | "center" | "baseline" | "end" | "stretch";
 	justify?: "start" | "between" | "end";

@@ -266,6 +266,11 @@ export class BtwController {
 		return this.#activeRequest !== undefined && isRunning(this.#activeRequest.record);
 	}
 
+	/** The active request can outlive its inline panel. */
+	isBusy(): boolean {
+		return this.#busy() || this.#answering();
+	}
+
 	/** Whether /btw owns Escape: the inline panel, or a note the composer talks to. */
 	hasActiveRequest(): boolean {
 		return this.#visible || this.#focus() !== undefined;
@@ -1132,6 +1137,7 @@ export class BtwController {
 				return refuse("A /btw question is still running. Open /btw to view it or cancel it first.");
 		}
 		this.#starting = true;
+		this.ctx.syncComposerState?.();
 		try {
 			const store = await this.#loadHistory();
 			const generation = this.#generation;
@@ -1245,6 +1251,7 @@ export class BtwController {
 			return fail(`Cannot open /btw history: ${toError(error).message}`);
 		} finally {
 			this.#starting = false;
+			this.ctx.syncComposerState?.();
 		}
 	}
 
@@ -1421,6 +1428,7 @@ export class BtwController {
 			await this.#answer(request);
 		} finally {
 			if (request.span) this.#spanTurnSettled(request, request.span);
+			this.ctx.syncComposerState?.();
 		}
 	}
 

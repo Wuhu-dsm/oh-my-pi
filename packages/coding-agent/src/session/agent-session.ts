@@ -1313,6 +1313,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	readonly restrictToolNames: boolean;
 	/** Restricted session that admits its bound extensions' tools; revived restricted subagents inherit it. */
 	readonly allowRestrictedExtensionTools: boolean;
+	/** Forced by the launch context, ahead of the configured approval mode. */
+	readonly autoApprove: boolean;
 	/** Session-start policy, independent of the selected project memory backend. */
 	readonly memoryEnabled: boolean;
 	#costGate: CostGateApi;
@@ -3493,8 +3495,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			sessionAgents: () => this.getSessionAgents(),
 			waitForUser: dialog => this.waitForUser(dialog),
 		};
+		this.autoApprove = config.autoApprove === true;
 		this.#tools = new SessionTools(sessionToolsHost, {
-			autoApprove: config.autoApprove,
+			autoApprove: this.autoApprove,
 			toolRegistry: config.toolRegistry,
 			createVibeTools: config.createVibeTools,
 			createThinkTool: config.createThinkTool,

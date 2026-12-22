@@ -1529,8 +1529,12 @@ export class Settings {
 	 */
 	pinDefaultValue(setting: AnySetting): void {
 		if (this.#mirror) return this.#forward(this.#mirror, { op: "pinDefaultValue", id: setting.id });
-		const value = setting.default;
-		if (value === undefined || this.isConfigured(setting)) return;
+		this.pinFallbackValue(setting, setting.default);
+	}
+
+	/** A local, non-persistent fallback. Like pinDefaultValue, it yields to any explicit layer. */
+	pinFallbackValue(setting: AnySetting, value: unknown): void {
+		if (this.#mirror || value === undefined || this.isConfigured(setting)) return;
 		this.writeValue(setting, value, "override");
 		this.#softPins.add(setting);
 	}

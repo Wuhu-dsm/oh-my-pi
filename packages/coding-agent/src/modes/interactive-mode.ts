@@ -407,6 +407,7 @@ import {
 	cfgRatchetEnabled,
 	cfgReadToolResultPreview,
 	cfgTasksTodoClearDelay,
+	cfgToolsApprovalMode,
 } from "../tools/settings";
 import { cfgTaskShowResolvedModelBadge, cfgWorktreeOnExit, cfgWorktreeOnStart } from "../task/settings";
 import { cfgMcpRenderMarkdownResults } from "../mcp/settings";
@@ -2131,6 +2132,78 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#eventBusUnsubscribers.push(cfgSttEnabled.listen(settings, syncDictation));
 	}
 
+	/** A mounted action may tighten an implicit default, never replace an explicit policy. */
+	#approvalControl() {
+		const { session, settings } = this;
+		const setting = cfgToolsApprovalMode;
+		const pinned = () =>
+			settings.ownOverrideValue(setting) === "always-ask-cached" && !settings.hasRuntimeOverride(setting);
+		const release = () => {
+			if (pinned()) setting.clearOverride(settings);
+		};
+		const read = () => {
+			const mode = session.autoApprove ? "yolo" : setting.get(settings);
+			const sessionId = this.sessionManager.getSessionId();
+			const disabled =
+				!sessionId ||
+				!this.isInitialized ||
+				this.isShuttingDown ||
+				this.shutdownRequested ||
+				this.session !== session ||
+				!!this.focusedAgentId ||
+				!!this.collabGuest ||
+				session.autoApprove ||
+				settings.isMirror ||
+				(setting.isConfigured(settings) && !pinned()) ||
+				this.approvalOwnsComposer ||
+				this.#frame.dialogInPlace() ||
+				!!this.#frame.editorArea() ||
+				this.shell.overlays.open() ||
+				!!this.#extensionUiController.composerAsk() ||
+				this.composer.completing() ||
+				this.#btwController.isBusy() ||
+				session.isSessionTransitioning ||
+				session.isBusyForSnapshot ||
+				this.#working.kind !== undefined ||
+				this.hasPendingSubmission() ||
+				session.hasAdmittedSubmission ||
+				session.isRunActive ||
+				session.queuedMessageCount > 0;
+			return { mode, sessionId, disabled };
+		};
+		// Rotate the reference on session, policy and availability changes, not on token updates.
+		const view = signal({ ...read(), ref: crypto.randomUUID() });
+		const refresh = () => {
+			const next = read();
+			const last = view.peek();
+			if (next.mode !== last.mode || next.disabled !== last.disabled || next.sessionId !== last.sessionId) {
+				view.set({ ...next, ref: crypto.randomUUID() });
+			}
+		};
+		this.#effect(() => {
+			this.#composerHintRevision();
+			refresh();
+		});
+		this.#eventBusUnsubscribers.push(
+			settings.onLayersChange(refresh),
+			session.registerSessionChangeCallback(() => {
+				release();
+				refresh();
+			}),
+			release,
+		);
+		const choose = (action: string, ref?: string) => {
+			refresh();
+			const current = view.peek();
+			if (current.disabled || ref !== current.ref) return;
+			if (action === "approval.always-ask-cached" && current.mode === "yolo") {
+				settings.pinFallbackValue(setting, "always-ask-cached");
+			} else if (action === "approval.yolo") release();
+			refresh();
+		};
+		return () => ({ ...view(), choose });
+	}
+
 	#attachStatusLine(): void {
 		const showRate = signal(cfgComposerTokenRate.get(settings));
 		this.#eventBusUnsubscribers.push(cfgComposerTokenRate.listen(settings, on => showRate.set(on)));
@@ -2141,6 +2214,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		const showUsage = () => void this.handleUsageCommand();
 		let choices: { session: AgentViewSession; model?: Model; levels: readonly string[] } | undefined;
 		this.#frame.setStatusLine(this.statusLine, {
+			approval: Bun.env.OMP_APPROVAL_CONTROL === "1" ? this.#approvalControl() : undefined,
 			effortLevels: () => {
 				// Status facts update every token. Only a new model or viewed session changes the menu.
 				this.statusLine.facts();

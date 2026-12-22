@@ -140,6 +140,12 @@ export interface AppFrameOptions {
 /** What the live session adds to the bar ({@link AppFrame.setStatusLine}): its controls' routes and its own inputs. */
 interface LiveBar {
 	readonly actions: ComposerBarRoutes;
+	readonly approval?: Accessor<{
+		mode: string;
+		ref: string;
+		disabled: boolean;
+		choose: (action: string, ref?: string) => void;
+	}>;
 	readonly effortLevels?: Accessor<readonly string[]>;
 	readonly rate?: Accessor<number | undefined>;
 	/** `composer.providerIcon`: lead the model name with the provider's configured icon. */
@@ -500,6 +506,26 @@ export class AppFrame {
 			},
 			extras: facts.extras,
 			usage: facts.usage,
+			approval: () => {
+				const control = this.#barLive()?.approval?.();
+				if (!control) return undefined;
+				return (
+					<row
+						key="approval"
+						role="omp.composer.approval"
+						label={control.mode}
+						propRef={control.ref}
+						disabled={control.disabled}
+						actions={{
+							menu: [
+								{ id: "approval.always-ask-cached", label: "always-ask-cached", disabled: control.disabled },
+								{ id: "approval.yolo", label: "yolo", disabled: control.disabled },
+							],
+						}}
+						onAction={(action, event) => control.choose(action, event.value)}
+					/>
+				);
+			},
 			hostChips: facts.hostChips,
 			dictation: () => {
 				const state = this.dictation();
