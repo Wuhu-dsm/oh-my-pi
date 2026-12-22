@@ -635,7 +635,12 @@ export class SelectorController {
 			return { reports, unavailableAccounts };
 		};
 		const data = dashboardData(reports);
-		if (reports.length === 0 && data.unavailableAccounts.length === 0 && sessionAiu === undefined) {
+		if (
+			reports.length === 0 &&
+			data.unavailableAccounts.length === 0 &&
+			sessionAiu === undefined &&
+			process.env.OMP_SHOW_EMPTY_USAGE !== "1"
+		) {
 			this.ctx.showWarning("No usage data available.");
 			return;
 		}
