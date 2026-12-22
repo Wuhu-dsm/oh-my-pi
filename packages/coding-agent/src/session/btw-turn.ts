@@ -100,7 +100,7 @@ export function btwPromptMessage(
  * Not `async`: returns the session's own promise so callers settle on the same tick as the turn.
  */
 export function runBtwTurn(
-	session: Pick<AgentSession, "model" | "runEphemeralTurn">,
+	session: Pick<AgentSession, "model" | "runEphemeralTurn"> & Partial<Pick<AgentSession, "btwModel">>,
 	args: BtwPromptFlags & {
 		question: string;
 		/** Images attached to this question; earlier turns replay their own. */
@@ -116,7 +116,7 @@ export function runBtwTurn(
 		signal: AbortSignal;
 	},
 ): Promise<EphemeralTurnResult> {
-	const model = session.model;
+	const model = "btwModel" in session ? session.btwModel : session.model;
 	if (!model) throw new Error("No active model available for /btw.");
 	const history: Message[] = args.replay ? [...args.replay] : [];
 	if (!args.replay) {

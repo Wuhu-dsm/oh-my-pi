@@ -24,6 +24,8 @@ import { BtwImages, btwQuestionText } from "./btw-question";
 export interface BtwNoteProps {
 	readonly record: Accessor<BtwHistoryRecord>;
 	readonly showImages?: Accessor<boolean>;
+	readonly aside?: Accessor<boolean>;
+	readonly model?: Accessor<{ name?: string; acceptsImages: boolean } | undefined>;
 	readonly folded: Accessor<boolean>;
 	/** The note the composer's follow-ups go to. */
 	readonly active?: Accessor<boolean>;
@@ -118,6 +120,7 @@ export function BtwNote(props: BtwNoteProps): JSXNode {
 				);
 			}
 			const status = TURN_STATUS[latest.status];
+			const model = props.model?.();
 			const tool = (key: string, name: string, title: string) => (
 				<icon key={key} role="omp.btw.note.tool" name={name} title={title} actions={{ click: `btw-${key}` }} />
 			);
@@ -130,7 +133,15 @@ export function BtwNote(props: BtwNoteProps): JSXNode {
 					actions={active ? { menu, hold: menu, outside: "btw-blur" } : { menu, hold: menu }}
 					onAction={run}
 				>
-					<row key="head" role="omp.btw.note.head" align="start" gap="sm" actions={{ click: "btw-focus" }}>
+					<row
+						key="head"
+						role={props.aside?.() ? "omp.btw.aside.head" : "omp.btw.note.head"}
+						label={model?.name}
+						acceptsImages={model?.acceptsImages}
+						align="start"
+						gap="sm"
+						actions={{ click: "btw-focus" }}
+					>
 						<text role="omp.btw.note.tag" spans={[{ s: "accent", t: "btw" }]} />
 						<md role="omp.btw.note.question" text={topic} />
 						<row role="omp.btw.note.tools" align="center" gap="xs">

@@ -223,7 +223,11 @@ export class BtwController {
 	/** Placed cards' blocks: a card placed at the same spot later goes after them, keeping send order. */
 	readonly #asideBlocks = new WeakSet<TranscriptBlock>();
 
-	constructor(private readonly ctx: InteractiveModeContext) {}
+	constructor(
+		private readonly ctx: InteractiveModeContext,
+		/** Hosts that preview an aside before appending it use the ordinary note and explicit transfer action. */
+		private readonly confirmAside = Bun.env.OMP_BTW_CONFIRM_ASIDE === "1",
+	) {}
 
 	readonly #showImages = () => this.ctx.assistantImagesVisible;
 
@@ -427,7 +431,7 @@ export class BtwController {
 
 	/** The topic's latest answer is ready to send, and no branch or session move would race the new main-session turn. */
 	#canSend(record: BtwHistoryRecord): boolean {
-		return !this.#busy() && this.#injects.get(getBtwTurnKey(record)) === "ready";
+		return !this.confirmAside && !this.#busy() && this.#injects.get(getBtwTurnKey(record)) === "ready";
 	}
 
 	/** How a turn's `<inject>` block shows in history: sent, pending on the latest turn, or plain text. */
@@ -472,14 +476,21 @@ export class BtwController {
 		const span = this.#span;
 		// A newer message minimizes the answers before it; one still streaming stays open to be read.
 		for (const view of span.asides) if (view.turn.peek().status !== "running") this.#autoFoldAside(view);
-		message.aside = this.#presentAside(message);
-		span.asides.push(message.aside);
+		if (!this.confirmAside) {
+			message.aside = this.#presentAside(message);
+			span.asides.push(message.aside);
+		}
 		if (span.answering) {
 			span.queue.push(message);
 			return true;
 		}
 		if (await this.#askInSpan(span, message)) return true;
-		if (span.queue.length === 0) {
+		if (this.confirmAside) {
+			for (const pending of [message, ...span.queue.splice(0)].toReversed()) this.#restoreDraft(pending);
+			this.#hint("Aside unavailable · back in the editor");
+			return true;
+		}
+		if (span.queue.length === 0 && message.aside) {
 			// The caller steers it: the message shows as the agent's own steer, not as a card.
 			this.#dropAside(message.aside);
 			message.aside = undefined;
@@ -500,7 +511,9 @@ export class BtwController {
 		const span = this.#span;
 		if (!span) return;
 		this.#span = undefined;
+		// A confirmation host never hands unfinished messages to main, even on a clean finish.
 		this.#closeSpan(span, outcome);
+		if (this.confirmAside && span.record) this.#notes.get(span.record.id)?.folded.set(true);
 	}
 
 	/**
@@ -555,10 +568,10 @@ export class BtwController {
 				aside.turn.set({ ...aside.turn.peek(), status: "cancelled" });
 		}
 		const what = pending.length === 1 ? "your message" : `your ${pending.length} messages`;
-		if (span.ended === "stopped") {
+		if (span.ended === "stopped" || this.confirmAside) {
 			// Restored last-first: each goes in front of the draft, so the first sent ends up first.
 			for (const message of pending.toReversed()) this.#restoreDraft(message);
-			this.ctx.showStatus(`The agent stopped: ${what} went back to the editor`, feedback.hint);
+			this.ctx.showStatus(`The agent ${span.ended}: ${what} went back to the editor`, feedback.hint);
 			return;
 		}
 		this.ctx.showStatus(`The agent finished: sent it ${what}`, feedback.receipt);
@@ -701,6 +714,7 @@ export class BtwController {
 		span.record = request.record;
 		span.answering = false;
 		if (
+			!this.confirmAside &&
 			request.spanMessage &&
 			getBtwLatestTurn(request.record).status === "error" &&
 			!this.#injects.has(getBtwTurnKey(request.record))
@@ -721,7 +735,8 @@ export class BtwController {
 			if (await this.#askInSpan(span, next)) return;
 			next.aside?.handBack.set("agent");
 			if (next.aside) next.aside.turn.set({ ...next.aside.turn.peek(), status: "cancelled" });
-			await this.#sendVerbatim(next);
+			if (this.confirmAside) this.#restoreDraft(next);
+			else await this.#sendVerbatim(next);
 		}
 	}
 
@@ -816,6 +831,7 @@ export class BtwController {
 	/** Whether "Steer with this" may send the topic's conversation now: answered, settled, its latest turn not sent yet. */
 	#canSteer(record: BtwHistoryRecord): boolean {
 		return (
+			!this.confirmAside &&
 			!this.#busy() &&
 			!this.ctx.focusedAgentId &&
 			!this.ctx.collabGuest &&
@@ -1209,7 +1225,7 @@ export class BtwController {
 			if (note) {
 				note.record.set(request.record);
 				note.folded.set(false);
-			} else if (native && !previous && !spanTurn) {
+			} else if (native && !previous && (!spanTurn || this.confirmAside)) {
 				// The held aside was sent before this question: it takes its place above the note. A focused
 				// agent's transcript is not the one it belongs to.
 				if (!this.ctx.focusedAgentId) this.#placeHeldAside();
@@ -1420,14 +1436,14 @@ export class BtwController {
 				...(replay?.length ? { replay: [...replay] } : {}),
 				// The same eligibility as the block and the key: no instruction where a block could never be sent.
 				inject: request.injectEnabled,
-				working: request.span !== undefined,
+				working: request.span !== undefined && !this.confirmAside,
 				conversationKey: request.conversationKey,
 				onTextDelta: delta => {
 					const latest = getBtwLatestTurn(request.record);
 					if (latest.status !== "running") return;
 					this.#updateRequest(request, { answer: latest.answer + delta, updatedAt: Date.now() });
 					// A span turn's block steers main the moment it closes, while the rest of the answer streams.
-					if (request.span) {
+					if (request.span && !this.confirmAside) {
 						const key = getBtwTurnKey(request.record);
 						const held = this.#injects.has(key) ? undefined : getBtwInject(latest.answer + delta);
 						if (held !== undefined) void this.#steerHeld(request, key, held);
@@ -1443,7 +1459,7 @@ export class BtwController {
 				btwPromptMessage(
 					request.question,
 					request.images,
-					{ inject: request.injectEnabled, working: true },
+					{ inject: request.injectEnabled, working: !this.confirmAside },
 					startedAt,
 				),
 				...messages,
@@ -1454,7 +1470,7 @@ export class BtwController {
 			const key = getBtwTurnKey(request.record);
 			const held = request.injectEnabled && !this.#injects.has(key) ? getBtwRecordInject(request.record) : undefined;
 			// A span turn's block that never closed mid-stream (the final text differs) still steers main now.
-			if (held !== undefined && request.span) void this.#steerHeld(request, key, held);
+			if (held !== undefined && request.span && !this.confirmAside) void this.#steerHeld(request, key, held);
 			else if (held !== undefined) this.#injects.set(key, "ready");
 			if (this.#isActiveRequest(request)) {
 				request.panel.setAnswer(replyText);
@@ -1520,6 +1536,12 @@ export class BtwController {
 					folded: note.folded,
 					active: () => this.#focus() === id,
 					revision: note.revision,
+					aside: () => this.confirmAside && this.#asideTopics.has(id),
+					model: () => {
+						if (this.ctx.focusedAgentId || !this.ctx.settings.getModelRole("btw")) return;
+						const model = this.ctx.session.btwModel;
+						return { name: model?.name, acceptsImages: model?.input.includes("image") ?? false };
+					},
 					host: this.#noteHost,
 				}),
 			{ live: true, ...(before ? { before } : {}) },
@@ -1529,6 +1551,7 @@ export class BtwController {
 	#transferText(record: BtwHistoryRecord): string | undefined {
 		const latest = getBtwLatestTurn(record);
 		if (
+			!this.confirmAside ||
 			latest.status !== "complete" ||
 			this.ctx.focusedAgentId ||
 			this.ctx.collabGuest ||

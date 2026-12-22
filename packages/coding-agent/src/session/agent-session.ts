@@ -9303,6 +9303,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.agent.state.model;
 	}
 
+	/** An explicit side role must resolve in its own right; an absent role follows the session. */
+	get btwModel(): Model | undefined {
+		return this.settings.getModelRole("btw") ? this.resolveRoleModel("btw") : this.model;
+	}
+
 	/**
 	 * On the first successful response from a lazy-load local model, re-probe its
 	 * runtime context window and fold the result into the live session model.
@@ -11025,9 +11030,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		});
 	}
 
-	#normalizeImagesForModel(images: ImageContent[] | undefined): Promise<ImageContent[] | undefined> {
+	#normalizeImagesForModel(
+		images: ImageContent[] | undefined,
+		model = this.model,
+	): Promise<ImageContent[] | undefined> {
 		return normalizeModelContextImages(images, {
-			model: this.model,
+			model,
 			autoResize: !cfgImagesNoAutoResize.get(this.settings),
 		});
 	}
@@ -17490,9 +17498,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	async #runEphemeralTurn(args: EphemeralTurnOptions): Promise<EphemeralTurnResult> {
 		if (this.#collabReplica) throw new CollabReplicaTurnError();
 		using _writer = this.#independentMoveWriter.enter();
-		const model = this.model;
+		const activeModel = this.model;
+		const sideRole = args.purpose === "btw" ? this.settings.getModelRole("btw") : undefined;
+		const model = sideRole ? this.btwModel : activeModel;
 		if (!model) {
-			throw new Error("No active model on session");
+			throw new Error(sideRole ? "No available model for /btw." : "No active model on session");
 		}
 		const modelDescription = `${model.provider}/${model.id} (${model.api})`;
 		const sessionGeneration = this.#sessionGeneration;
@@ -17502,7 +17512,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// `modelsAreEqual` intentionally compares only provider/id, while a
 			// replacement with that same identity can still change routing and wire
 			// behavior (baseUrl, requestModelId, compatibility settings, etc.).
-			if (this.model !== model) throw new Error("Active model changed during ephemeral turn; retry.");
+			if (this.model !== activeModel || (args.purpose === "btw" && this.settings.getModelRole("btw") !== sideRole))
+				throw new Error("Active model changed during ephemeral turn; retry.");
 			if (this.#sessionGeneration !== sessionGeneration) {
 				throw new Error("Active session changed during ephemeral turn; retry.");
 			}
@@ -17529,8 +17540,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 		// Images, those of earlier side turns too, get a prompt's handling: normalized for the model. The
 		// provider-context transform describes them for a text-only one.
-		const promptImages = await this.#normalizeImagesForModel(args.promptImages);
-		const history = args.history && (await this.#prepareSideHistory(args.history));
+		const promptImages = await this.#normalizeImagesForModel(args.promptImages, model);
+		const history = args.history && (await this.#prepareSideHistory(args.history, model));
 		assertEphemeralTurnReady();
 		const cacheSessionId = this.sessionId;
 		// Created with the snapshot so the entry sits on the leaf the turn read.
@@ -17557,6 +17568,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			promptImages,
 			args.conversationKey,
 			reminder,
+			model,
 		);
 		const llmMessages = await this.convertMessagesToLlm(snapshot, args.signal, model);
 		assertEphemeralTurnReady();
@@ -17769,8 +17781,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 	}
 
-	#prepareSideHistory(history: readonly Message[]): Promise<AgentMessage[]> {
-		return Promise.all(history.map(message => this.#normalizeAgentMessageImages(message)));
+	#prepareSideHistory(history: readonly Message[], model: Model): Promise<AgentMessage[]> {
+		return Promise.all(
+			history.map(message => this.#providerBoundary.normalizeAgentMessageImages(message, true, model)),
+		);
 	}
 
 	/**
@@ -17785,6 +17799,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		images?: ImageContent[],
 		conversationKey?: string,
 		reminderText = sideChannelNoToolsReminder,
+		model = this.model,
 	): AgentMessage[] {
 		const messages = [...this.messages];
 		const streaming = this.agent.state.streamMessage;
@@ -17796,7 +17811,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// streaming has no signature yet, so a reader whose classifier refuses
 			// quoted reasoning (Claude's `reasoning_extraction`) would get it as plain
 			// assistant text: leave those out.
-			const model = this.model;
 			const keepUnsigned = model !== undefined && readerIncludesThinking(model);
 			for (const c of streaming.content) {
 				if (c.type === "thinking" && (keepUnsigned || c.thinkingSignature?.trim())) preservedBlocks.push(c);

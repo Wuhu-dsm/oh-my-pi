@@ -941,7 +941,8 @@ export class InputController {
 			for (const { kind, text } of parts) {
 				if (this.ctx.viewSession !== session || id !== session.sessionId) return;
 				if (kind === "image") {
-					if (!session.model?.input.includes("image")) throw new Error("Model does not accept images");
+					const model = this.ctx.focusedAgentId ? session.model : this.ctx.session.btwModel;
+					if (!model?.input.includes("image")) throw new Error("Model does not accept images");
 					const image = await loadImageInput({
 						path: text,
 						cwd: this.ctx.sessionManager.getCwd(),
