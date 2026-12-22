@@ -718,7 +718,7 @@ export class InputController {
 			this.ctx.interceptInput(event => this.#handleLinkHintInput(event)),
 			// Input arriving while an image paste lands waits for it, ahead of every other hook.
 			this.ctx.interceptInput(this.#holdInput),
-			composer.addActionHandler(act => this.#onComposerAction(act)),
+			composer.addActionHandler((act, value) => this.#onComposerAction(act, value)),
 			createRoot(dispose => {
 				effect(() => {
 					const text = composer.text();
@@ -922,7 +922,52 @@ export class InputController {
 	}
 
 	/** Editor actions outside the status bar. */
-	#onComposerAction(act: string): boolean {
+	/** A rich client can request an existing paste operation on an exact revision and range. */
+	async #pasteRange(value: string): Promise<void> {
+		const request = JSON.parse(value) as {
+			before: string;
+			from: number;
+			to: number;
+			parts: { kind: "text" | "attachment" | "image" | "file"; text: string }[];
+			submit?: boolean;
+		};
+		const { before, from, to, parts } = request;
+		const { composer, session } = this.ctx;
+		const sessionId = session.sessionId;
+		if (
+			composer.text() !== before ||
+			!Number.isSafeInteger(from) ||
+			!Number.isSafeInteger(to) ||
+			from < 0 || from > to || to > before.length ||
+			!Array.isArray(parts) || !parts.length ||
+			parts.some(part => typeof part.text !== "string" || !["text", "attachment", "image", "file"].includes(part.kind))
+		) return;
+		let expected = before;
+		for (const [index, { kind, text }] of parts.entries()) {
+			const spans = kind !== "image" && isSecretsPasteEnabled(cfgSecretsEnabled.get(this.ctx.settings))
+				? detectPastedSecrets(text)
+				: [];
+			const rich = spans.length ? await this.#namePastedSecrets(text, spans) : text;
+			if (session.sessionId !== sessionId || composer.text() !== expected) return;
+			if (index === 0) {
+				composer.setCursor(to);
+				if (composer.field.fieldSelection) composer.field.fieldSelection.anchor = from;
+			}
+			if (kind === "image") await this.handleImagePathPaste(text);
+			else if (kind === "file" && typeof rich === "string") await this.#attachPasteAsFile(rich, rich.split("\n").length);
+			else if (kind === "attachment" || kind === "file") composer.insertTextAttachment(rich);
+			else if (typeof rich === "string") composer.insertText(rich);
+			else composer.insertRichText(rich);
+			expected = composer.text();
+		}
+		if (request.submit === true && session.sessionId === sessionId) composer.submit();
+	}
+
+	#onComposerAction(act: string, value?: string): boolean {
+		if (act === "composer.paste" && value !== undefined) {
+			void this.#duringProtectedPaste(() => this.#pasteRange(value));
+			return true;
+		}
 		if (act === "interrupt") {
 			// The stop control is an explicit stop: it skips `input.confirmInterrupt`.
 			this.handleInterrupt({ confirmed: true });
