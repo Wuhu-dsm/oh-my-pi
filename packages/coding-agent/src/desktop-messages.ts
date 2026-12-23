@@ -42,7 +42,8 @@ function imagesOf(content: unknown): PageImage[] {
 const branches = new WeakMap<InteractiveMode, Branch>();
 
 export function messagesPage(mode: InteractiveMode, action: unknown) {
-	if (mode.session.isStreaming || mode.session.isCompacting) return { code: "session_busy" };
+	// getBranch() reads committed entries. The in-flight reply is rendered from TSP.
+	if (mode.session.isCompacting) return { code: "session_busy" };
 	if (!isRecord(action) || typeof action.limit !== "number" || !Number.isSafeInteger(action.limit) ||
 		action.limit < 1 || action.limit > 256 || (action.cursor != null && typeof action.cursor !== "string")) {
 		return { code: "unavailable" };
