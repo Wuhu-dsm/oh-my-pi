@@ -4,6 +4,7 @@ import { obfuscateRichText, richTextToPlainCopy } from "./atoms";
 import type { InteractiveMode } from "./modes/interactive-mode";
 import { pageRpcMessages, RpcMessagesPageError } from "./modes/rpc/rpc-messages";
 import { textContent } from "./session/transcript/transcript-entry";
+import { imageBlob } from "./ui/transcript/messages/image";
 import { providerDisplayText } from "./ui/transcript/provider-text";
 
 interface Branch {
@@ -11,6 +12,30 @@ interface Branch {
 	leafId: string | null;
 	messages: AgentMessage[];
 	ids: Map<AgentMessage, string>;
+}
+
+interface PageImage {
+	blob: string;
+	title: string;
+}
+
+interface PageRow {
+	id: string;
+	role: "user" | "assistant";
+	text: string;
+	images?: PageImage[];
+}
+
+function imagesOf(content: unknown): PageImage[] {
+	if (!Array.isArray(content)) return [];
+	const images: PageImage[] = [];
+	for (const part of content) {
+		if (!isRecord(part) || part.type !== "image" || typeof part.data !== "string" ||
+			!part.data || typeof part.mimeType !== "string" || !part.mimeType.startsWith("image/")) continue;
+		const blob = imageBlob({ data: part.data, mimeType: part.mimeType });
+		images.push({ blob, title: "图片 #" + String(images.length + 1) });
+	}
+	return images;
 }
 
 // 会话内存可能已压缩。分页器读取同一活动分支，条目身份不随 TSP 重挂改变。
@@ -39,20 +64,28 @@ export function messagesPage(mode: InteractiveMode, action: unknown) {
 		const page = pageRpcMessages(messages, { sessionId, leafId, messageCount: messages.length }, {
 			cursor: action.cursor ?? undefined, limit: action.limit,
 		});
-		const rows: { id: string; role: "user" | "assistant"; text: string }[] = [];
+		const rows: PageRow[] = [];
 		const obfuscator = mode.session.obfuscator;
 		for (const message of page.messages) {
 			const id = ids.get(message)!;
 			if (message.role === "user") {
 				const text = richTextToPlainCopy(obfuscateRichText(message.richText ?? textContent(message.content), obfuscator));
-				if (text) rows.push({ id: `${id}:0`, role: "user", text });
+				const images = imagesOf(message.content);
+				if (text || images.length) rows.push({ id: id + ":0", role: "user", text, ...(images.length ? { images } : {}) });
 			} else if (message.role === "assistant") {
+				const first = rows.length;
 				for (const [index, part] of message.content.entries()) {
 					if (part.type !== "text" || !part.text.trim()) continue;
-					rows.push({ id: `${id}:${index}`, role: "assistant", text: providerDisplayText(part.text.trim(), obfuscator) });
+					rows.push({ id: id + ":" + String(index), role: "assistant", text: providerDisplayText(part.text.trim(), obfuscator) });
+				}
+				const images = imagesOf(message.content);
+				if (images.length) {
+					if (rows.length > first) rows[rows.length - 1]!.images = images;
+					else rows.push({ id: id + ":image", role: "assistant", text: "", images });
 				}
 			}
 		}
+		mode.shell.host?.presentBlobs?.(rows.flatMap(row => row.images?.map(image => image.blob) ?? []));
 		if (!page.nextCursor) branches.delete(mode);
 		return { rows, nextCursor: page.nextCursor, totalMessages: page.totalMessages };
 	} catch (error) {

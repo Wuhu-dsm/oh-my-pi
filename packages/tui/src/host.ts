@@ -164,6 +164,8 @@ export interface Host {
 	dispatch(event: InputEvent): void;
 	/** Whether the terminal advertises TSP feature `name` (reactive; always false in the terminal renderer). */
 	feature(name: string): boolean;
+	/** Deliver registered assets referred to by an owned native query. */
+	presentBlobs?(ids: Iterable<string>): void;
 	/**
 	 * Whether the terminal reads and shows this session's checkout itself
 	 * (Tern's `checkout` event, reactive; always false in the terminal
@@ -587,6 +589,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
 		renew: () => renderer.renew(),
 		dispatch: event => renderer.dispatch(event),
 		feature: name => renderer.feature(name),
+		presentBlobs: ids => nativeConnection?.ensureBlobs(ids),
 		checkoutShown: () => renderer.checkoutShown(),
 		suspend: run => renderer.suspend(run),
 		requestFrame: () => renderer.requestFrame(),
