@@ -605,7 +605,8 @@ export class EventController {
 				!this.ctx.shell.native() &&
 				!this.ctx.viewSession.extensionRunner?.getAssistantTextRenderers?.().length,
 			getHideThinkingBlock: () => this.ctx.effectiveHideThinkingBlock,
-			getProseOnlyThinking: () => this.ctx.proseOnlyThinking,
+			getProseOnlyThinking: () =>
+				!(this.ctx.shell.native() && process.env.TERM_PROGRAM === "omp-bot") && this.ctx.proseOnlyThinking,
 		});
 		this.#toolArgsReveal = new ToolArgsRevealController({
 			getSmoothStreaming: () => cfgDisplaySmoothStreaming.get(this.ctx.settings),
