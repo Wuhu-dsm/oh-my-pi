@@ -7,6 +7,7 @@ import type { AudioContent, ImageContent, Model } from "@oh-my-pi/pi-ai";
 import { getModelPricingStatus, modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { ModelKind } from "@oh-my-pi/pi-catalog/types";
 import { ensureSqliteLockShim, errorMessage, hasFsCode, isEnoent, isEnotdir } from "@oh-my-pi/pi-utils";
+import { attach as attachDesktop } from "./rpc";
 import { bindAgentMesh } from "./irc/mesh";
 import {
 	APP_NAME,
@@ -769,7 +770,7 @@ async function runInteractiveMode(
 				: undefined;
 		const setupOptions = {
 			resuming,
-			isTTY: process.stdin.isTTY && process.stdout.isTTY,
+			isTTY: !!process.env.M0_RPC_FD || (process.stdin.isTTY && process.stdout.isTTY),
 			setupWizardEnabled: cfgStartupSetupWizard.get(settings),
 			force: forceSetupWizard,
 		};
@@ -828,7 +829,6 @@ async function runInteractiveMode(
 
 		if (setupWizard && playStartupSplash) await setupWizard.runStartupSplash(mode);
 		if (setupWizard && setupScenes.length > 0) await setupWizard.runSetupWizard(mode, setupScenes);
-
 		const checkedVersionPromise = versionCheckPromise.catch(() => undefined);
 		try {
 			await logger.time("InteractiveMode.renderInitialMessages", () =>
@@ -889,8 +889,9 @@ async function runInteractiveMode(
 			// Join failure returns to the local session; success still needs the controller observing its restoration.
 			mode.collabController.autoStart();
 		}
-		// Guest mutations stay gated through setup dialogs and replay; only a successful startup opens the room.
+		// 完成启动对话后才允许私有通道访问当前会话。
 		mode.collabController.startupComplete();
+		if (process.env.M0_RPC_FD) attachDesktop(mode);
 	} catch (error) {
 		// Init publishes before startup dialogs: withdraw the room before restoring the terminal.
 		try {
@@ -1887,10 +1888,10 @@ export async function runRootCommand(
 		// Classified before opening storage so database connections pick the right busy timeout.
 		const isProtocolMode = isRpcMode(mode) || mode === "acp";
 		// Protocol modes own stdin; reading it as a prompt would consume JSON-RPC frames.
-		const pipedInput = isProtocolMode ? undefined : await logger.time("readPipedInput", readPipedInput);
-		// Without a terminal on stdin the TUI cannot run: such a launch is always headless.
+		const pipedInput = isProtocolMode || process.env.M0_RPC_FD ? undefined : await logger.time("readPipedInput", readPipedInput);
+		// 桌面宿主用独占的标准流传送 TSP，跳过无终端时自动切换到打印模式。
 		const autoPrint =
-			(pipedInput !== undefined || process.stdin.isTTY !== true) &&
+			!process.env.M0_RPC_FD && (pipedInput !== undefined || process.stdin.isTTY !== true) &&
 			!parsedArgs.print &&
 			parsedArgs.mode === undefined;
 		const isInteractive = !parsedArgs.print && !autoPrint && parsedArgs.mode === undefined;
